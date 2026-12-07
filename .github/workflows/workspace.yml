@@ -1,0 +1,202 @@
+name: MCP Workspace Runner
+run-name: MCP-${{ inputs.task_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      task_id:
+        description: Unique task identifier
+        required: true
+        type: string
+      command:
+        description: Bash command to execute
+        required: false
+        type: string
+      browser_url:
+        description: Optional HTTP(S) URL to inspect with Chromium
+        required: false
+        type: string
+      enable_ssh:
+        description: Start a temporary private SSH session
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mcp-workspace-${{ inputs.task_id }}
+  cancel-in-progress: false
+
+jobs:
+  workspace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - name: Checkout workspace branch
+        id: checkout
+        uses: actions/checkout@v4
+        with:
+          ref: workspace
+          persist-credentials: false
+          fetch-depth: 0
+        continue-on-error: true
+
+      - name: Initialize workspace branch on first run
+        if: steps.checkout.outcome == 'failure'
+        env:
+          GH_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote remove origin 2>/dev/null || true
+          git remote add origin "https://github.com/$GH_REPOSITORY.git"
+          git fetch origin main
+          git checkout -B workspace FETCH_HEAD
+
+      - name: Initialize result file
+        run: |
+          mkdir -p /tmp/mcp-workspace
+          printf 'Workspace task started: %s\n' "${{ inputs.task_id }}" > /tmp/mcp-workspace/result.txt
+
+      - name: Prepare Linux workspace
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssh-server curl git python3-venv
+          sudo mkdir -p /run/sshd
+          echo 'Linux workspace ready'
+
+      - name: Run Bash command
+        if: ${{ inputs.command != '' }}
+        shell: bash
+        env:
+          COMMAND: ${{ inputs.command }}
+        run: |
+          set +e
+          timeout --signal=TERM --kill-after=10s 25m bash -lc "$COMMAND" > /tmp/mcp-workspace/command.log 2>&1
+          code=$?
+          cat /tmp/mcp-workspace/command.log
+          {
+            printf '\n--- COMMAND OUTPUT ---\n'
+            cat /tmp/mcp-workspace/command.log
+            printf '\nEXIT_CODE=%s\n' "$code"
+          } >> /tmp/mcp-workspace/result.txt
+          exit 0
+
+      - name: Install Chromium and inspect page
+        if: ${{ inputs.browser_url != '' }}
+        env:
+          BROWSER_URL: ${{ inputs.browser_url }}
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/playwright-venv
+          /tmp/playwright-venv/bin/pip install --upgrade pip playwright
+          /tmp/playwright-venv/bin/python -m playwright install --with-deps chromium
+          /tmp/playwright-venv/bin/python - <<'PY'
+          import asyncio, os
+          from playwright.async_api import async_playwright
+          async def main():
+              async with async_playwright() as p:
+                  browser = await p.chromium.launch(headless=True)
+                  page = await browser.new_page()
+                  response = await page.goto(os.environ["BROWSER_URL"], wait_until="domcontentloaded", timeout=60000)
+                  body = await page.locator("body").inner_text(timeout=15000)
+                  with open("/tmp/mcp-workspace/result.txt", "a", encoding="utf-8") as out:
+                      out.write(f"\n--- BROWSER ---\nHTTP_STATUS={response.status if response else 'unknown'}\nTITLE={await page.title()}\n\n{body[:50000]}\n")
+                  await browser.close()
+          asyncio.run(main())
+          PY
+
+      - name: Configure SSH key authentication
+        if: ${{ inputs.enable_ssh == 'true' }}
+        env:
+          SSH_AUTHORIZED_KEY: ${{ secrets.SSH_AUTHORIZED_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$SSH_AUTHORIZED_KEY" || { echo "Missing SSH_AUTHORIZED_KEY repository secret"; exit 1; }
+          sudo install -d -m 700 -o runner -g runner /home/runner/.ssh
+          printf '%s\n' "$SSH_AUTHORIZED_KEY" | sudo tee /home/runner/.ssh/authorized_keys >/dev/null
+          sudo chown runner:runner /home/runner/.ssh/authorized_keys
+          sudo chmod 600 /home/runner/.ssh/authorized_keys
+          sudo sed -i 's/^#\?PubkeyAuthentication.*/PubkeyAuthentication yes/' /etc/ssh/sshd_config
+          sudo sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+          sudo sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config
+          sudo /usr/sbin/sshd
+          echo 'SSH daemon started; public-key authentication only.'
+
+      - name: Install Microsoft Dev Tunnels CLI
+        if: ${{ inputs.enable_ssh == 'true' }}
+        run: curl -sL https://aka.ms/DevTunnelCliInstall | bash
+
+      - name: Host private Microsoft Dev Tunnel
+        if: ${{ inputs.enable_ssh == 'true' }}
+        env:
+          DEV_TUNNEL_HOST_TOKEN: ${{ secrets.DEV_TUNNEL_HOST_TOKEN }}
+          DEV_TUNNEL_ID: ${{ vars.DEV_TUNNEL_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$DEV_TUNNEL_HOST_TOKEN" || { echo "Missing DEV_TUNNEL_HOST_TOKEN secret"; exit 1; }
+          test -n "$DEV_TUNNEL_ID" || { echo "Missing DEV_TUNNEL_ID repository variable"; exit 1; }
+          nohup devtunnel host "$DEV_TUNNEL_ID" -p 22 --access-token "$DEV_TUNNEL_HOST_TOKEN" >/tmp/devtunnel-host.log 2>&1 &
+          tunnel_pid=$!
+          ready=0
+          for attempt in $(seq 1 45); do
+            if grep -q 'Ready to accept connections' /tmp/devtunnel-host.log; then ready=1; break; fi
+            if ! kill -0 "$tunnel_pid" 2>/dev/null; then break; fi
+            sleep 2
+          done
+          cat /tmp/devtunnel-host.log
+          test "$ready" = 1 || { echo 'Dev Tunnel did not become ready'; exit 1; }
+          {
+            echo '## Temporary SSH session'
+            echo
+            echo "Tunnel ID: `$DEV_TUNNEL_ID`"
+            echo
+            echo 'On your client, sign in with the same Microsoft/GitHub identity that owns this tunnel, then run:'
+            echo
+            echo "`devtunnel connect $DEV_TUNNEL_ID`"
+            echo
+            echo 'Use the local forwarded port shown by the client, for example:'
+            echo '`ssh -i YOUR_PRIVATE_KEY -p FORWARDED_PORT runner@127.0.0.1`'
+            echo
+            echo 'The SSH service accepts public-key authentication only. This runner will shut down after the session window.'
+          } >> "$GITHUB_STEP_SUMMARY"
+          for minute in $(seq 1 300); do
+            if ! kill -0 "$tunnel_pid" 2>/dev/null; then echo 'Dev Tunnel process stopped.'; break; fi
+            sleep 60
+          done
+          kill "$tunnel_pid" 2>/dev/null || true
+          wait "$tunnel_pid" 2>/dev/null || true
+
+      - name: Persist workspace changes
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+            echo 'No Git workspace found; skipping persistence.'
+            exit 0
+          fi
+          git config user.name 'mcp-workspace[bot]'
+          git config user.email 'mcp-workspace[bot]@users.noreply.github.com'
+          git add -A
+          if ! git diff --cached --quiet; then
+            auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:workspace
+          fi
+
+      - name: Upload task result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcp-result-${{ inputs.task_id }}
+          path: /tmp/mcp-workspace/result.txt
+          if-no-files-found: warn
+          retention-days: 2
