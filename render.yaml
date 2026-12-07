@@ -6,3 +6,14 @@ services:
     buildCommand: pip install -r server/requirements.txt
     startCommand: python -m server.main
     healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: GITHUB_REPOSITORY
+        value: unisocsu/mcp-workspace-for-models
+      - key: WORKFLOW_FILE
+        value: workspace.yml
+      - key: MCP_AUTH_TOKEN
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
