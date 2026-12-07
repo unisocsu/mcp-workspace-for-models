@@ -27,6 +27,8 @@ Create a Web Service from this repository. Render can use `render.yaml`. Configu
 
 MCP endpoint: `https://YOUR-SERVICE.onrender.com/mcp`. Health: `/health`.
 
+**Client authentication note:** this first version uses a static Bearer token. Gemini CLI supports custom HTTP headers. It also works with MCP clients that let you configure an Authorization header. ChatGPT's custom MCP connector flow and Claude's hosted remote connectors expect OAuth-based authentication; full one-click compatibility with those clients is a follow-up item, not yet implemented. Do not disable authentication to work around this.
+
 ## Configure Microsoft Dev Tunnels (optional SSH)
 On a trusted computer, install the Microsoft Dev Tunnels CLI and sign in with the Microsoft or GitHub account that will own the tunnel:
 
