@@ -22,7 +22,7 @@ Bash is full code execution. Only connect trusted model accounts and protect the
 ## Deploy to Render
 Create a Web Service from this repository. Render can use `render.yaml`. Configure:
 - `MCP_AUTH_TOKEN`: a long random Bearer token.
-- `GITHUB_TOKEN`: a fine-grained token restricted to this repository, with Actions read/write and Contents read/write permissions.
+- `GITHUB_TOKEN`: a fine-grained token restricted to this repository, with **Actions: Read and write** permission. No Contents permission is needed for the Render token.
 - `GITHUB_REPOSITORY`: `unisocsu/mcp-workspace-for-models`.
 
 MCP endpoint: `https://YOUR-SERVICE.onrender.com/mcp`. Health: `/health`.
