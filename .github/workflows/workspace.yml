@@ -78,7 +78,7 @@ jobs:
           COMMAND: ${{ inputs.command }}
         run: |
           set +e
-          timeout --signal=TERM --kill-after=10s 25m bash -lc "$COMMAND" > /tmp/mcp-workspace/command.log 2>&1
+          timeout --signal=TERM --kill-after=10s 300m bash -lc "$COMMAND" > /tmp/mcp-workspace/command.log 2>&1
           code=$?
           cat /tmp/mcp-workspace/command.log
           {
