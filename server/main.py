@@ -147,7 +147,7 @@ async def ensure_tunnel():
                 mode="w", prefix="mcp-workspace-ssh-", delete=False
             )
             try:
-                handle.write(SSH_PRIVATE_KEY.strip() + "\\n")
+                handle.write(SSH_PRIVATE_KEY.strip() + "\n")
                 handle.flush()
                 os.chmod(handle.name, 0o600)
                 _ssh_key_path = handle.name
