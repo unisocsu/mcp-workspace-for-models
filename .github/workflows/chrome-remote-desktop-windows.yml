@@ -136,12 +136,58 @@ jobs:
           }
           Write-Host 'Chrome Remote Desktop host registration completed.'
 
-      - name: Keep Windows desktop session alive
+      - name: Keep Windows desktop session alive and monitor it
         shell: powershell
+        timeout-minutes: 335
         run: |
-          $ErrorActionPreference = 'Stop'
+          $ErrorActionPreference = 'Continue'
+          $diagnostics = Join-Path $env:RUNNER_TEMP 'crd-session-diagnostics.txt'
+          "CRD session diagnostics started: $(Get-Date -Format o)" | Out-File $diagnostics -Encoding utf8
+
+          function Write-Snapshot {
+            "===== $(Get-Date -Format o) =====" | Tee-Object -FilePath $diagnostics -Append
+            try {
+              Get-CimInstance Win32_OperatingSystem |
+                Select-Object Caption, Version, LastBootUpTime,
+                  @{Name='FreePhysicalMemoryMB';Expression={[math]::Round($_.FreePhysicalMemory / 1024)}},
+                  @{Name='TotalVisibleMemoryMB';Expression={[math]::Round($_.TotalVisibleMemorySize / 1024)}} |
+                Format-List | Out-String | Tee-Object -FilePath $diagnostics -Append
+            } catch { "OS metrics unavailable: $_" | Tee-Object -FilePath $diagnostics -Append }
+
+            $services = Get-Service -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -match 'chrom|remote' -or $_.DisplayName -match 'Chrome Remote|Chromoting' }
+            if ($services) {
+              $services | Select-Object Name, DisplayName, Status, StartType |
+                Format-Table -AutoSize | Out-String | Tee-Object -FilePath $diagnostics -Append
+            } else {
+              'No Chrome Remote Desktop service found by service-name search.' |
+                Tee-Object -FilePath $diagnostics -Append
+            }
+
+            $processes = Get-Process -ErrorAction SilentlyContinue |
+              Where-Object { $_.ProcessName -match 'Runner|remoting|chrom' }
+            if ($processes) {
+              $processes | Select-Object ProcessName, Id, CPU, WorkingSet64 |
+                Format-Table -AutoSize | Out-String | Tee-Object -FilePath $diagnostics -Append
+            } else {
+              'No matching runner/CRD processes found in this snapshot.' |
+                Tee-Object -FilePath $diagnostics -Append
+            }
+          }
+
           Write-Host 'Desktop is ready. Open https://remotedesktop.google.com/access and look for this runner.'
-          Write-Host 'The session ends automatically when this GitHub Actions job stops.'
+          Write-Host 'Writing a health snapshot every minute for diagnosis.'
           for ($minute = 1; $minute -le 330; $minute++) {
+            Write-Host "Desktop heartbeat $minute/330"
+            Write-Snapshot
             Start-Sleep -Seconds 60
           }
+
+      - name: Upload desktop session diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chrome-remote-desktop-windows-session-diagnostics
+          path: ${{ runner.temp }}/crd-session-diagnostics.txt
+          if-no-files-found: ignore
+          retention-days: 3
