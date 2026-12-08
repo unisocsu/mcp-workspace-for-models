@@ -156,7 +156,13 @@ transport_security = TransportSecuritySettings(
         "mcp-workspace-for-models.onrender.com:*",
     ],
 )
-app = mcp.streamable_http_app(transport_security=transport_security)
+# FastMCP 1.x does not expose transport_security on its convenience
+# wrapper; its underlying low-level Server does.
+app = mcp._mcp_server.streamable_http_app(
+    stateless_http=True,
+    json_response=True,
+    transport_security=transport_security,
+)
 
 
 @app.route("/health", methods=["GET"])
