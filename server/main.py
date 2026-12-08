@@ -107,7 +107,7 @@ async def _read_tunnel_output():
             if not line:
                 break
             decoded = line.decode("utf-8", errors="replace").strip()
-            match = re.search(r"127\\.0\\.0\\.1:(\\d+)\\s+to host port 22", decoded)
+            match = re.search(r"127\.0\.0\.1:(\d+)\s+to host port 22", decoded)
             if match:
                 _tunnel_local_port = int(match.group(1))
                 _tunnel_ready.set()
