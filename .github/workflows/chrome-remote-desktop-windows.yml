@@ -1,0 +1,89 @@
+name: Chrome Remote Desktop (Windows)
+run-name: CRD-Windows-${{ github.run_id }}
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chrome-remote-desktop-windows-runner
+  cancel-in-progress: false
+
+jobs:
+  desktop:
+    runs-on: windows-2025
+    timeout-minutes: 345
+    steps:
+      - name: Install Chrome Remote Desktop and configure Hebrew
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $installer = Join-Path $env:TEMP 'chromeremotedesktophost.msi'
+          $uri = 'https://dl.google.com/edgedl/chrome-remote-desktop/chromeremotedesktophost.msi'
+          Invoke-WebRequest -Uri $uri -OutFile $installer
+          Start-Process msiexec.exe -ArgumentList @('/i', $installer, '/qn', '/norestart') -Wait
+          Remove-Item $installer -Force
+
+          # Set Hebrew first, with US English available as the second layout.
+          $languages = New-WinUserLanguageList 'he-IL'
+          $languages.Add('en-US')
+          Set-WinUserLanguageList $languages -Force
+          Set-WinDefaultInputMethodOverride -InputTip '040D:0000040D'
+
+          # Keep the desktop language configuration in the runner's user profile.
+          Set-Culture 'he-IL'
+          Set-WinUILanguageOverride -Language 'he-IL'
+          Set-WinHomeLocation -GeoId  israeliGeoId
+
+          Write-Host 'Chrome Remote Desktop installed. Hebrew is the first keyboard layout; English (US) is also enabled.'
+
+      - name: Register Chrome Remote Desktop host
+        shell: powershell
+        env:
+          CRD_HOST_START_COMMAND: ${{ secrets.CRD_HOST_START_COMMAND }}
+          CRD_PIN: ${{ secrets.CRD_PIN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:CRD_HOST_START_COMMAND) -or
+              [string]::IsNullOrWhiteSpace($env:CRD_PIN)) {
+            @(
+              '## Action required'
+              'Add these repository Actions secrets:'
+              '- CRD_HOST_START_COMMAND: the complete Windows PowerShell host-registration command copied from https://remotedesktop.google.com/headless'
+              '- CRD_PIN: a PIN you choose (at least 6 digits)'
+              ''
+              'Do not paste either value into workflow inputs or logs.'
+            ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            throw 'Chrome Remote Desktop registration secrets are missing.'
+          }
+
+          if ($env:CRD_PIN -notmatch '^\d{6,}$') {
+            throw 'CRD_PIN must contain at least 6 digits.'
+          }
+
+          # Mask secrets and run Google's command without printing it.
+          Write-Output "::add-mask::$env:CRD_HOST_START_COMMAND"
+          Write-Output "::add-mask::$env:CRD_PIN"
+
+          $registrationCommand = $env:CRD_HOST_START_COMMAND.Trim() + ' --pin="' + $env:CRD_PIN + '"'
+          try {
+            Invoke-Expression $registrationCommand | Out-Null
+          }
+          catch {
+            throw 'Chrome Remote Desktop host registration failed. Sensitive command output was suppressed.'
+          }
+
+          Write-Host 'Chrome Remote Desktop host registration completed.'
+
+      - name: Keep Windows desktop session alive
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "Desktop is ready. Open https://remotedesktop.google.com/access and look for this runner."
+          Write-Host 'The session ends automatically when this GitHub Actions job stops.'
+          for ($minute = 1; $minute -le 330; $minute++) {
+            Start-Sleep -Seconds 60
+          }
