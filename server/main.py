@@ -76,65 +76,63 @@ def task_name(task_id: str) -> str:
 
 
 async def install_devtunnel_cli() -> str:
-    """Download Microsoft's official Linux x64 CLI directly, without sudo or OS packages."""
+    """Install Microsoft's standalone Linux x64 Dev Tunnels executable without sudo."""
     install_dir = Path.home() / ".local" / "bin"
     install_dir.mkdir(parents=True, exist_ok=True)
     target = install_dir / "devtunnel"
-    archive_path = Path(tempfile.gettempdir()) / "devtunnel-linux-x64.download"
+    temporary_target = target.with_suffix(".download")
 
     try:
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(120, connect=20),
             follow_redirects=True,
+            headers={"User-Agent": "mcp-workspace-for-models/1.0"},
         ) as client:
             response = await client.get("https://aka.ms/TunnelsCliDownload/linux-x64")
             response.raise_for_status()
-            archive_path.write_bytes(response.content)
+            payload = response.content
+            content_type = response.headers.get("content-type", "unknown")
+            final_url = str(response.url)
 
-        executable_bytes = None
-        if zipfile.is_zipfile(archive_path):
-            with zipfile.ZipFile(archive_path) as archive:
-                candidates = [
-                    name for name in archive.namelist()
-                    if Path(name).name == "devtunnel" and not name.endswith("/")
-                ]
-                if candidates:
-                    executable_bytes = archive.read(candidates[0])
-        elif tarfile.is_tarfile(archive_path):
-            with tarfile.open(archive_path, "r:*") as archive:
-                candidates = [
-                    member for member in archive.getmembers()
-                    if member.isfile() and Path(member.name).name == "devtunnel"
-                ]
-                if candidates:
-                    stream = archive.extractfile(candidates[0])
-                    if stream:
-                        executable_bytes = stream.read()
-        else:
-            raw = archive_path.read_bytes()
-            if raw.startswith(b"\\x7fELF"):
-                executable_bytes = raw
-
-        if not executable_bytes or not executable_bytes.startswith(b"\\x7fELF"):
+        if not payload.startswith(b"\\x7fELF"):
+            preview = payload[:96].decode("utf-8", errors="replace").replace("\\n", " ") 
             raise RuntimeError(
-                "Microsoft's Linux x64 download did not contain a recognizable devtunnel ELF executable."
+                "Microsoft download was not a Linux ELF executable. "
+                f"HTTP {response.status_code}; content-type={content_type}; "
+                f"bytes={len(payload)}; final_url={final_url}; "
+                f"first_bytes={payload[:16].hex()}; preview={preview!r}"
             )
 
-        temporary_target = target.with_suffix(".tmp")
-        temporary_target.write_bytes(executable_bytes)
+        temporary_target.write_bytes(payload)
         os.chmod(temporary_target, 0o755)
         temporary_target.replace(target)
+
+        check = await asyncio.create_subprocess_exec(
+            str(target), "--version",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        try:
+            output, _ = await asyncio.wait_for(check.communicate(), timeout=20)
+        except asyncio.TimeoutError:
+            check.kill()
+            await check.wait()
+            raise RuntimeError("Downloaded Dev Tunnels executable timed out during --version check.")
+
+        if check.returncode != 0:
+            detail = output.decode("utf-8", errors="replace")[-1000:]
+            raise RuntimeError(f"Downloaded Dev Tunnels executable failed its --version check: {detail}")
         return str(target)
     except Exception as exc:
         if isinstance(exc, RuntimeError):
             raise
         raise RuntimeError(
-            f"Could not install Dev Tunnels CLI from Microsoft's official Linux x64 download: "
+            f"Could not install Microsoft's Linux x64 Dev Tunnels executable: "
             f"{type(exc).__name__}: {exc}"
         ) from exc
     finally:
         try:
-            archive_path.unlink(missing_ok=True)
+            temporary_target.unlink(missing_ok=True)
         except OSError:
             pass
 
