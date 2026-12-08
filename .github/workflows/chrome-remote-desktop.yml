@@ -22,7 +22,27 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            xfce4 xfce4-session dbus-x11 locales language-pack-he language-pack-gnome-he x11-xkb-utils
+            xfce4 xfce4-session xfce4-terminal synaptic dbus-x11 locales language-pack-he language-pack-gnome-he x11-xkb-utils
+
+          # Provide a terminal-based launcher for the graphical Synaptic package manager.
+          mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications"
+          cat > "$HOME/.local/bin/synaptic-admin" <<'SCRIPT'
+          #!/bin/sh
+          exec sudo /usr/sbin/synaptic
+          SCRIPT
+          chmod 700 "$HOME/.local/bin/synaptic-admin"
+          cat > "$HOME/.local/share/applications/synaptic-admin.desktop" <<'DESKTOP'
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=Synaptic Package Manager (Administrator)
+          Comment=Install and manage APT packages
+          Exec=xfce4-terminal --title=Synaptic-Package-Manager --command=/home/runner/.local/bin/synaptic-admin
+          Icon= synaptic
+          Terminal=false
+          Categories=System;PackageManager;
+          DESKTOP
+          sed -i 's/^Icon= synaptic$/Icon=synaptic/' "$HOME/.local/share/applications/synaptic-admin.desktop"
           sudo locale-gen he_IL.UTF-8
           sudo update-locale LANG=he_IL.UTF-8 LANGUAGE=he_IL:he:en_US:en
           curl -fsSL https://dl.google.com/linux/direct/chrome-remote-desktop_current_amd64.deb -o /tmp/chrome-remote-desktop.deb
