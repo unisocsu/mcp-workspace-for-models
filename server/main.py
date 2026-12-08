@@ -1,10 +1,16 @@
+import asyncio
 import io
 import os
 import re
 import secrets
+import shlex
+import shutil
+import tempfile
 import zipfile
+from pathlib import Path
 from urllib.parse import quote
 
+import asyncssh
 import httpx
 import uvicorn
 from mcp.server.fastmcp import FastMCP
@@ -15,10 +21,11 @@ REPOSITORY = "unisocsu/mcp-workspace-for-models"
 WORKFLOW_FILE = os.getenv("WORKFLOW_FILE", "workspace.yml")
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
 MCP_AUTH_TOKEN = os.getenv("MCP_AUTH_TOKEN", "")
+DEV_TUNNEL_ID = os.getenv("DEV_TUNNEL_ID", "")
+DEV_TUNNEL_CONNECT_TOKEN = os.getenv("DEV_TUNNEL_CONNECT_TOKEN", "")
+SSH_PRIVATE_KEY = os.getenv("SSH_PRIVATE_KEY", "")
 API = "https://api.github.com"
 
-# Render terminates TLS and forwards requests using this public hostname.
-# Keep DNS-rebinding protection enabled while allowing this exact host.
 transport_security = TransportSecuritySettings(
     enable_dns_rebinding_protection=True,
     allowed_hosts=[
@@ -33,6 +40,14 @@ mcp = FastMCP(
     json_response=True,
     transport_security=transport_security,
 )
+
+_tunnel_lock = asyncio.Lock()
+_tunnel_process = None
+_tunnel_reader_task = None
+_tunnel_ready = asyncio.Event()
+_tunnel_local_port = None
+_tunnel_error = None
+_ssh_key_path = None
 
 
 def check_password(password: str):
@@ -57,6 +72,132 @@ def task_name(task_id: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", value):
         raise ValueError("task_id must be 1-48 characters: letters, digits, _ or -")
     return value
+
+
+def find_devtunnel_binary() -> str:
+    found = shutil.which("devtunnel")
+    if found:
+        return found
+    home = Path.home()
+    candidates = [
+        home / "bin" / "devtunnel",
+        home / ".local" / "bin" / "devtunnel",
+        home / ".devtunnel" / "devtunnel",
+        Path("/opt/render/project/bin/devtunnel"),
+    ]
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    for root in (home / "bin", home / ".local", Path("/opt/render")):
+        if root.exists():
+            try:
+                for candidate in root.rglob("devtunnel"):
+                    if candidate.is_file() and os.access(candidate, os.X_OK):
+                        return str(candidate)
+            except (OSError, PermissionError):
+                pass
+    raise RuntimeError("Dev Tunnels CLI is not installed. Check the Render build log.")
+
+
+async def _read_tunnel_output():
+    global _tunnel_local_port, _tunnel_error
+    try:
+        while True:
+            line = await _tunnel_process.stdout.readline()
+            if not line:
+                break
+            decoded = line.decode("utf-8", errors="replace").strip()
+            match = re.search(r"127\\.0\\.0\\.1:(\\d+)\\s+to host port 22", decoded)
+            if match:
+                _tunnel_local_port = int(match.group(1))
+                _tunnel_ready.set()
+            if "Connected to tunnel:" in decoded and _tunnel_local_port:
+                _tunnel_ready.set()
+        if _tunnel_process.returncode is not None and not _tunnel_ready.is_set():
+            _tunnel_error = f"Dev Tunnel client exited with code {_tunnel_process.returncode}"
+    except Exception as exc:
+        _tunnel_error = f"Could not read Dev Tunnel client output: {type(exc).__name__}"
+
+
+async def ensure_tunnel():
+    global _tunnel_process, _tunnel_reader_task, _ssh_key_path, _tunnel_error
+    if not (DEV_TUNNEL_ID and DEV_TUNNEL_CONNECT_TOKEN and SSH_PRIVATE_KEY):
+        raise RuntimeError(
+            "Persistent SSH is not configured. Set DEV_TUNNEL_ID, "
+            "DEV_TUNNEL_CONNECT_TOKEN, and SSH_PRIVATE_KEY on Render."
+        )
+    async with _tunnel_lock:
+        if _tunnel_process and _tunnel_process.returncode is None and _tunnel_local_port:
+            return _tunnel_local_port
+
+        if _tunnel_process and _tunnel_process.returncode is None:
+            _tunnel_process.terminate()
+            try:
+                await asyncio.wait_for(_tunnel_process.wait(), timeout=5)
+            except asyncio.TimeoutError:
+                _tunnel_process.kill()
+                await _tunnel_process.wait()
+
+        _tunnel_ready.clear()
+        _tunnel_local_port = None
+        _tunnel_error = None
+
+        if not _ssh_key_path or not Path(_ssh_key_path).exists():
+            handle = tempfile.NamedTemporaryFile(
+                mode="w", prefix="mcp-workspace-ssh-", delete=False
+            )
+            try:
+                handle.write(SSH_PRIVATE_KEY.strip() + "\\n")
+                handle.flush()
+                os.chmod(handle.name, 0o600)
+                _ssh_key_path = handle.name
+            finally:
+                handle.close()
+
+        binary = find_devtunnel_binary()
+        _tunnel_process = await asyncio.create_subprocess_exec(
+            binary, "connect", DEV_TUNNEL_ID,
+            "--access-token", DEV_TUNNEL_CONNECT_TOKEN,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        _tunnel_reader_task = asyncio.create_task(_read_tunnel_output())
+
+        try:
+            await asyncio.wait_for(_tunnel_ready.wait(), timeout=45)
+        except asyncio.TimeoutError:
+            detail = _tunnel_error or "No forwarded localhost port for tunnel port 22 appeared within 45 seconds."
+            raise RuntimeError(f"Dev Tunnel connection failed: {detail}")
+        if not _tunnel_local_port:
+            raise RuntimeError("Dev Tunnel connected but did not report a forwarded SSH port.")
+        return _tunnel_local_port
+
+
+async def run_persistent_ssh(command: str) -> dict:
+    if len(command) > 40000:
+        raise ValueError("command exceeds 40,000 characters")
+    port = await ensure_tunnel()
+    remote_command = "bash -lc " + shlex.quote(command)
+    try:
+        async with asyncssh.connect(
+            "127.0.0.1",
+            port=port,
+            username="runner",
+            client_keys=[_ssh_key_path],
+            known_hosts=None,
+            login_timeout=25,
+        ) as connection:
+            result = await connection.run(remote_command, check=False, timeout=300)
+    except (OSError, asyncssh.Error, asyncio.TimeoutError) as exc:
+        raise RuntimeError(f"SSH connection/command failed: {type(exc).__name__}: {exc}") from exc
+    return {
+        "state": "completed",
+        "transport": "persistent_ssh",
+        "tunnel_id": DEV_TUNNEL_ID,
+        "exit_code": result.exit_status,
+        "stdout": result.stdout[:100000],
+        "stderr": result.stderr[:30000],
+    }
 
 
 async def dispatch(task_id: str, command: str = "", browser_url: str = "", enable_ssh: bool = False):
@@ -87,14 +228,16 @@ async def dispatch(task_id: str, command: str = "", browser_url: str = "", enabl
 
 @mcp.tool()
 async def bash(command: str, password: str, task_id: str = "", enable_ssh: bool = False) -> dict:
-    """Run a Bash command on the temporary GitHub Actions Linux runner. Requires the Render execution password. Use trusted commands only."""
+    """Run a Bash command on the active persistent GitHub Actions runner over the private Dev Tunnel. If SSH is not configured, dispatch a temporary workflow."""
     check_password(password)
+    if DEV_TUNNEL_ID and DEV_TUNNEL_CONNECT_TOKEN and SSH_PRIVATE_KEY:
+        return await run_persistent_ssh(command)
     return await dispatch(task_name(task_id), command=command, enable_ssh=enable_ssh)
 
 
 @mcp.tool()
 async def browser_open(url: str, password: str, task_id: str = "") -> dict:
-    """Open an HTTP(S) URL in headless Chromium on the runner. Requires the Render execution password."""
+    """Open an HTTP(S) URL in headless Chromium on the runner."""
     check_password(password)
     return await dispatch(task_name(task_id), browser_url=url)
 
@@ -115,7 +258,7 @@ async def find_run(task_id: str):
 
 @mcp.tool()
 async def job_status(task_id: str, password: str) -> dict:
-    """Get status, conclusion, and GitHub URL for a workspace task. Requires the Render execution password."""
+    """Get status, conclusion, and GitHub URL for a workspace task."""
     check_password(password)
     task = task_name(task_id)
     run = await find_run(task)
@@ -133,7 +276,7 @@ async def job_status(task_id: str, password: str) -> dict:
 
 @mcp.tool()
 async def job_result(task_id: str, password: str) -> dict:
-    """Retrieve a completed workspace task's result artifact. Requires the Render execution password."""
+    """Retrieve a completed workspace task's result artifact."""
     check_password(password)
     task = task_name(task_id)
     run = await find_run(task)
@@ -172,7 +315,13 @@ app = mcp.streamable_http_app()
 
 @app.route("/health", methods=["GET"])
 async def health(_request):
-    return JSONResponse({"ok": True, "service": "mcp-workspace-for-models"})
+    return JSONResponse({
+        "ok": True,
+        "service": "mcp-workspace-for-models",
+        "persistent_ssh_configured": bool(
+            DEV_TUNNEL_ID and DEV_TUNNEL_CONNECT_TOKEN and SSH_PRIVATE_KEY
+        ),
+    })
 
 
 if __name__ == "__main__":
