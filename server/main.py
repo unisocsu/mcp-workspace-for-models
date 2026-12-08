@@ -8,16 +8,24 @@ from urllib.parse import quote
 import httpx
 import uvicorn
 from mcp.server.fastmcp import FastMCP
-from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
 REPOSITORY = "unisocsu/mcp-workspace-for-models"
 WORKFLOW_FILE = os.getenv("WORKFLOW_FILE", "workspace.yml")
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
+# Reuse the existing Render secret as the password required for every
+# operation that can execute work or reveal task information.
 MCP_AUTH_TOKEN = os.getenv("MCP_AUTH_TOKEN", "")
 API = "https://api.github.com"
 
 mcp = FastMCP("MCP Workspace for Models", stateless_http=True, json_response=True)
+
+
+def check_password(password: str):
+    if not MCP_AUTH_TOKEN:
+        raise RuntimeError("MCP_AUTH_TOKEN is not configured on Render")
+    if not password or not secrets.compare_digest(password, MCP_AUTH_TOKEN):
+        raise PermissionError("Incorrect password. No operation was performed.")
 
 
 def gh_headers():
@@ -59,19 +67,21 @@ async def dispatch(task_id: str, command: str = "", browser_url: str = "", enabl
     return {
         "task_id": task_id,
         "state": "dispatched",
-        "message": "Workflow dispatched. Use job_status(task_id) to follow it.",
+        "message": "Workflow dispatched. Use job_status(task_id, password) to follow it.",
     }
 
 
 @mcp.tool()
-async def bash(command: str, task_id: str = "", enable_ssh: bool = False) -> dict:
-    """Run a Bash command on the temporary GitHub Actions Linux runner. This is full code execution; use trusted commands only."""
+async def bash(command: str, password: str, task_id: str = "", enable_ssh: bool = False) -> dict:
+    """Run a Bash command on the temporary GitHub Actions Linux runner. Requires the Render execution password. This is full code execution; use trusted commands only."""
+    check_password(password)
     return await dispatch(task_name(task_id), command=command, enable_ssh=enable_ssh)
 
 
 @mcp.tool()
-async def browser_open(url: str, task_id: str = "") -> dict:
-    """Open an HTTP(S) URL in headless Chromium on the runner and return its title and visible page text."""
+async def browser_open(url: str, password: str, task_id: str = "") -> dict:
+    """Open an HTTP(S) URL in headless Chromium on the runner. Requires the Render execution password."""
+    check_password(password)
     return await dispatch(task_name(task_id), browser_url=url)
 
 
@@ -90,8 +100,9 @@ async def find_run(task_id: str):
 
 
 @mcp.tool()
-async def job_status(task_id: str) -> dict:
-    """Get the status, conclusion, and GitHub URL for a workspace task."""
+async def job_status(task_id: str, password: str) -> dict:
+    """Get the status, conclusion, and GitHub URL for a workspace task. Requires the Render execution password."""
+    check_password(password)
     task = task_name(task_id)
     run = await find_run(task)
     if not run:
@@ -107,8 +118,9 @@ async def job_status(task_id: str) -> dict:
 
 
 @mcp.tool()
-async def job_result(task_id: str) -> dict:
-    """Retrieve the result artifact after a workspace task completes."""
+async def job_result(task_id: str, password: str) -> dict:
+    """Retrieve the result artifact after a workspace task completes. Requires the Render execution password."""
+    check_password(password)
     task = task_name(task_id)
     run = await find_run(task)
     if not run:
@@ -135,20 +147,7 @@ async def job_result(task_id: str) -> dict:
     return {"task_id": task, "state": run.get("conclusion"), "result": result[:100000], "run_url": run.get("html_url")}
 
 
-class BearerAuthMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request, call_next):
-        if request.url.path == "/health":
-            return await call_next(request)
-        if not MCP_AUTH_TOKEN:
-            return JSONResponse({"error": "MCP_AUTH_TOKEN is not configured"}, status_code=503)
-        supplied = request.headers.get("authorization", "")
-        if not secrets.compare_digest(supplied, "Bearer " + MCP_AUTH_TOKEN):
-            return JSONResponse({"error": "Unauthorized"}, status_code=401)
-        return await call_next(request)
-
-
 app = mcp.streamable_http_app()
-app.add_middleware(BearerAuthMiddleware)
 
 
 @app.route("/health", methods=["GET"])
