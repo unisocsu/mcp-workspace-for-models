@@ -74,6 +74,49 @@ def task_name(task_id: str) -> str:
     return value
 
 
+async def install_devtunnel_cli() -> str:
+    """Install the official Dev Tunnels CLI at runtime when the Render build did not install it."""
+    existing = shutil.which("curl")
+    if not existing:
+        raise RuntimeError("curl is unavailable; cannot install Dev Tunnels CLI at runtime.")
+
+    installer = str(Path(tempfile.gettempdir()) / "install-devtunnel.sh")
+    download = await asyncio.create_subprocess_exec(
+        existing, "-fsSL", "https://aka.ms/DevTunnelCliInstall", "-o", installer,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    output, _ = await download.communicate()
+    if download.returncode != 0:
+        detail = output.decode("utf-8", errors="replace")[-1200:]
+        raise RuntimeError(f"Could not download the official Dev Tunnels installer: {detail}")
+
+    install = await asyncio.create_subprocess_exec(
+        "bash", installer,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    try:
+        output, _ = await asyncio.wait_for(install.communicate(), timeout=150)
+    except asyncio.TimeoutError:
+        install.kill()
+        await install.wait()
+        raise RuntimeError("Dev Tunnels CLI installation timed out after 150 seconds.")
+
+    if install.returncode != 0:
+        detail = output.decode("utf-8", errors="replace")[-1800:]
+        raise RuntimeError(f"Official Dev Tunnels CLI installer failed: {detail}")
+
+    try:
+        return find_devtunnel_binary()
+    except RuntimeError as exc:
+        detail = output.decode("utf-8", errors="replace")[-1200:]
+        raise RuntimeError(
+            "Installer completed, but the Dev Tunnels executable was not found. "
+            f"Installer output: {detail}"
+        ) from exc
+
+
 def find_devtunnel_binary() -> str:
     found = shutil.which("devtunnel")
     if found:
@@ -156,7 +199,10 @@ async def ensure_tunnel():
             finally:
                 handle.close()
 
-        binary = find_devtunnel_binary()
+        try:
+            binary = find_devtunnel_binary()
+        except RuntimeError:
+            binary = await install_devtunnel_cli()
         _tunnel_process = await asyncio.create_subprocess_exec(
             binary, "connect", DEV_TUNNEL_ID,
             "--access-token", DEV_TUNNEL_CONNECT_TOKEN,
