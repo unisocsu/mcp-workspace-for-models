@@ -3,7 +3,7 @@ services:
     name: mcp-workspace-for-models
     runtime: python
     plan: free
-    buildCommand: pip install -r server/requirements.txt
+    buildCommand: pip install -r server/requirements.txt && curl -sL https://aka.ms/DevTunnelCliInstall | bash
     startCommand: python -m server.main
     healthCheckPath: /health
     envVars:
@@ -14,4 +14,10 @@ services:
       - key: MCP_AUTH_TOKEN
         sync: false
       - key: GITHUB_TOKEN
+        sync: false
+      - key: DEV_TUNNEL_ID
+        value: mcp-workspace.euw
+      - key: DEV_TUNNEL_CONNECT_TOKEN
+        sync: false
+      - key: SSH_PRIVATE_KEY
         sync: false
