@@ -7,6 +7,7 @@ import shlex
 import shutil
 import tempfile
 import zipfile
+import tarfile
 from pathlib import Path
 from urllib.parse import quote
 
@@ -75,46 +76,67 @@ def task_name(task_id: str) -> str:
 
 
 async def install_devtunnel_cli() -> str:
-    """Install the official Dev Tunnels CLI at runtime when the Render build did not install it."""
-    existing = shutil.which("curl")
-    if not existing:
-        raise RuntimeError("curl is unavailable; cannot install Dev Tunnels CLI at runtime.")
-
-    installer = str(Path(tempfile.gettempdir()) / "install-devtunnel.sh")
-    download = await asyncio.create_subprocess_exec(
-        existing, "-fsSL", "https://aka.ms/DevTunnelCliInstall", "-o", installer,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-    )
-    output, _ = await download.communicate()
-    if download.returncode != 0:
-        detail = output.decode("utf-8", errors="replace")[-1200:]
-        raise RuntimeError(f"Could not download the official Dev Tunnels installer: {detail}")
-
-    install = await asyncio.create_subprocess_exec(
-        "bash", installer,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-    )
-    try:
-        output, _ = await asyncio.wait_for(install.communicate(), timeout=150)
-    except asyncio.TimeoutError:
-        install.kill()
-        await install.wait()
-        raise RuntimeError("Dev Tunnels CLI installation timed out after 150 seconds.")
-
-    if install.returncode != 0:
-        detail = output.decode("utf-8", errors="replace")[-1800:]
-        raise RuntimeError(f"Official Dev Tunnels CLI installer failed: {detail}")
+    """Download Microsoft's official Linux x64 CLI directly, without sudo or OS packages."""
+    install_dir = Path.home() / ".local" / "bin"
+    install_dir.mkdir(parents=True, exist_ok=True)
+    target = install_dir / "devtunnel"
+    archive_path = Path(tempfile.gettempdir()) / "devtunnel-linux-x64.download"
 
     try:
-        return find_devtunnel_binary()
-    except RuntimeError as exc:
-        detail = output.decode("utf-8", errors="replace")[-1200:]
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(120, connect=20),
+            follow_redirects=True,
+        ) as client:
+            response = await client.get("https://aka.ms/TunnelsCliDownload/linux-x64")
+            response.raise_for_status()
+            archive_path.write_bytes(response.content)
+
+        executable_bytes = None
+        if zipfile.is_zipfile(archive_path):
+            with zipfile.ZipFile(archive_path) as archive:
+                candidates = [
+                    name for name in archive.namelist()
+                    if Path(name).name == "devtunnel" and not name.endswith("/")
+                ]
+                if candidates:
+                    executable_bytes = archive.read(candidates[0])
+        elif tarfile.is_tarfile(archive_path):
+            with tarfile.open(archive_path, "r:*") as archive:
+                candidates = [
+                    member for member in archive.getmembers()
+                    if member.isfile() and Path(member.name).name == "devtunnel"
+                ]
+                if candidates:
+                    stream = archive.extractfile(candidates[0])
+                    if stream:
+                        executable_bytes = stream.read()
+        else:
+            raw = archive_path.read_bytes()
+            if raw.startswith(b"\\x7fELF"):
+                executable_bytes = raw
+
+        if not executable_bytes or not executable_bytes.startswith(b"\\x7fELF"):
+            raise RuntimeError(
+                "Microsoft's Linux x64 download did not contain a recognizable devtunnel ELF executable."
+            )
+
+        temporary_target = target.with_suffix(".tmp")
+        temporary_target.write_bytes(executable_bytes)
+        os.chmod(temporary_target, 0o755)
+        temporary_target.replace(target)
+        return str(target)
+    except Exception as exc:
+        if isinstance(exc, RuntimeError):
+            raise
         raise RuntimeError(
-            "Installer completed, but the Dev Tunnels executable was not found. "
-            f"Installer output: {detail}"
+            f"Could not install Dev Tunnels CLI from Microsoft's official Linux x64 download: "
+            f"{type(exc).__name__}: {exc}"
         ) from exc
+    finally:
+        try:
+            archive_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def find_devtunnel_binary() -> str:
