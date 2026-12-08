@@ -157,8 +157,8 @@ jobs:
 
           # Configure the port as a separate operation. The host -p form
           # triggers an unsupported batch port update on this service.
-          if ! "$DEV_TUNNEL_BIN" port show "$DEV_TUNNEL_ID" -p 22 >/dev/null 2>&1; then
-            "$DEV_TUNNEL_BIN" port create "$DEV_TUNNEL_ID" -p 22 --protocol auto
+          if ! "$DEV_TUNNEL_BIN" port show "$DEV_TUNNEL_ID" -p 22 --access-token "$DEV_TUNNEL_MANAGE_TOKEN" >/dev/null 2>&1; then
+            "$DEV_TUNNEL_BIN" port create "$DEV_TUNNEL_ID" -p 22 --protocol auto --access-token "$DEV_TUNNEL_MANAGE_TOKEN"
           fi
 
           nohup "$DEV_TUNNEL_BIN" host "$DEV_TUNNEL_ID" --access-token "$DEV_TUNNEL_MANAGE_TOKEN" >/tmp/devtunnel-host.log 2>&1 &
