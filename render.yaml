@@ -9,8 +9,6 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.8
-      - key: GITHUB_REPOSITORY
-        value: unisocsu/mcp-workspace-for-models
       - key: WORKFLOW_FILE
         value: workspace.yml
       - key: MCP_AUTH_TOKEN
