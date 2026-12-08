@@ -11,7 +11,7 @@ from mcp.server.fastmcp import FastMCP
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
-REPOSITORY = os.getenv("GITHUB_REPOSITORY", "unisocsu/mcp-workspace-for-models")
+REPOSITORY = "unisocsu/mcp-workspace-for-models"
 WORKFLOW_FILE = os.getenv("WORKFLOW_FILE", "workspace.yml")
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
 MCP_AUTH_TOKEN = os.getenv("MCP_AUTH_TOKEN", "")
