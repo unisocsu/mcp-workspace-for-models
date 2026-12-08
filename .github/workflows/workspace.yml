@@ -143,20 +143,20 @@ jobs:
           test -n "$DEV_TUNNEL_HOST_TOKEN" || { echo "Missing DEV_TUNNEL_HOST_TOKEN secret"; exit 1; }
           test -n "$DEV_TUNNEL_ID" || { echo "Missing DEV_TUNNEL_ID repository variable"; exit 1; }
 
-          # The installer adds the CLI directory to ~/.bashrc. Each GitHub
-          # Actions step starts a fresh shell, so load that PATH explicitly.
-          if [ -f "$HOME/.bashrc" ]; then
-            source "$HOME/.bashrc"
-          fi
+          # Locate the CLI directly. The installer updates interactive-shell
+          # startup files, but GitHub Actions runs non-interactive shells.
           DEV_TUNNEL_BIN="$(command -v devtunnel || true)"
           if [ -z "$DEV_TUNNEL_BIN" ]; then
-            echo "devtunnel was installed but is not present in PATH."
-            echo "PATH=$PATH"
-            echo "Home directory entries:"
-            ls -la "$HOME"
+            DEV_TUNNEL_BIN="$(find "$HOME" /usr/local /opt -type f -name devtunnel -perm /111 -print -quit 2>/dev/null || true)"
+          fi
+          if [ -z "$DEV_TUNNEL_BIN" ]; then
+            echo "Could not locate the installed devtunnel executable."
+            echo "Installer-related files:"
+            find "$HOME" -maxdepth 5 \( -iname '*devtunnel*' -o -path '*/bin' \) -print 2>/dev/null | head -100
             exit 1
           fi
           echo "Using Dev Tunnels CLI: $DEV_TUNNEL_BIN"
+          "$DEV_TUNNEL_BIN" --version
 
           nohup "$DEV_TUNNEL_BIN" host "$DEV_TUNNEL_ID" -p 22 --access-token "$DEV_TUNNEL_HOST_TOKEN" >/tmp/devtunnel-host.log 2>&1 &
           tunnel_pid=$!
