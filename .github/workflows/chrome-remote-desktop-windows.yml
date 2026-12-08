@@ -18,11 +18,20 @@ jobs:
     steps:
       - name: Download Chrome Remote Desktop installer
         shell: powershell
+        timeout-minutes: 4
         run: |
           $ErrorActionPreference = 'Stop'
           $installer = Join-Path $env:TEMP 'chromeremotedesktophost.msi'
-          Write-Host 'Downloading Chrome Remote Desktop MSI from Google...'
-          Invoke-WebRequest -Uri 'https://dl.google.com/edgedl/chrome-remote-desktop/chromeremotedesktophost.msi' -OutFile $installer -TimeoutSec 120
+          $url = 'https://dl.google.com/edgedl/chrome-remote-desktop/chromeremotedesktophost.msi'
+
+          Write-Host 'Checking curl availability...'
+          $curl = Get-Command curl.exe -ErrorAction Stop
+          Write-Host 'Downloading Chrome Remote Desktop MSI with progress, retries, and a timeout...'
+          & $curl.Source --fail --location --show-error --progress-bar --retry 3 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 180 --output $installer $url
+          if ($LASTEXITCODE -ne 0) {
+            throw "curl.exe download failed with exit code $LASTEXITCODE."
+          }
+
           if (!(Test-Path $installer) -or (Get-Item $installer).Length -lt 1MB) {
             throw 'The downloaded MSI is missing or unexpectedly small.'
           }
