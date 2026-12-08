@@ -25,7 +25,7 @@ jobs:
           curl -fsSL https://dl.google.com/linux/direct/chrome-remote-desktop_current_amd64.deb -o /tmp/chrome-remote-desktop.deb
           sudo apt-get install -y /tmp/chrome-remote-desktop.deb
           mkdir -p "$HOME"
-          printf '%s\\n' 'exec /usr/bin/xfce4-session' > "$HOME/.chrome-remote-desktop-session"
+          printf '%s\n' 'exec /usr/bin/xfce4-session' > "$HOME/.chrome-remote-desktop-session"
           chmod 600 "$HOME/.chrome-remote-desktop-session"
           echo "Xfce and Chrome Remote Desktop installed."
 
@@ -55,7 +55,7 @@ jobs:
 
           # The Google-generated command is kept in an environment variable,
           # never echoed. The PIN is supplied twice to the host setup prompt.
-          printf '%s\\n%s\\n' "$CRD_PIN" "$CRD_PIN" | bash -lc "$CRD_HOST_START_COMMAND" >/tmp/crd-register.log 2>&1 || {
+          printf '%s\n%s\n' "$CRD_PIN" "$CRD_PIN" | bash -lc "$CRD_HOST_START_COMMAND" >/tmp/crd-register.log 2>&1 || {
             echo "Host registration failed. Sensitive command output was suppressed."
             exit 1
           }
