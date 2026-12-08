@@ -142,7 +142,23 @@ jobs:
           set -euo pipefail
           test -n "$DEV_TUNNEL_HOST_TOKEN" || { echo "Missing DEV_TUNNEL_HOST_TOKEN secret"; exit 1; }
           test -n "$DEV_TUNNEL_ID" || { echo "Missing DEV_TUNNEL_ID repository variable"; exit 1; }
-          nohup devtunnel host "$DEV_TUNNEL_ID" -p 22 --access-token "$DEV_TUNNEL_HOST_TOKEN" >/tmp/devtunnel-host.log 2>&1 &
+
+          # The installer adds the CLI directory to ~/.bashrc. Each GitHub
+          # Actions step starts a fresh shell, so load that PATH explicitly.
+          if [ -f "$HOME/.bashrc" ]; then
+            source "$HOME/.bashrc"
+          fi
+          DEV_TUNNEL_BIN="$(command -v devtunnel || true)"
+          if [ -z "$DEV_TUNNEL_BIN" ]; then
+            echo "devtunnel was installed but is not present in PATH."
+            echo "PATH=$PATH"
+            echo "Home directory entries:"
+            ls -la "$HOME"
+            exit 1
+          fi
+          echo "Using Dev Tunnels CLI: $DEV_TUNNEL_BIN"
+
+          nohup "$DEV_TUNNEL_BIN" host "$DEV_TUNNEL_ID" -p 22 --access-token "$DEV_TUNNEL_HOST_TOKEN" >/tmp/devtunnel-host.log 2>&1 &
           tunnel_pid=$!
           ready=0
           for attempt in $(seq 1 45); do
@@ -153,18 +169,13 @@ jobs:
           cat /tmp/devtunnel-host.log
           test "$ready" = 1 || { echo 'Dev Tunnel did not become ready'; exit 1; }
           {
-            echo '## Temporary SSH session'
-            echo
-            echo "Tunnel ID: `$DEV_TUNNEL_ID`"
-            echo
-            echo 'On your client, sign in with the same Microsoft/GitHub identity that owns this tunnel, then run:'
-            echo
-            echo "`devtunnel connect $DEV_TUNNEL_ID`"
-            echo
-            echo 'Use the local forwarded port shown by the client, for example:'
-            echo '`ssh -i YOUR_PRIVATE_KEY -p FORWARDED_PORT runner@127.0.0.1`'
-            echo
-            echo 'The SSH service accepts public-key authentication only. This runner will shut down after the session window.'
+            printf '%s\n' '## Temporary SSH session' ''
+            printf 'Tunnel ID: `%s`\n\n' "$DEV_TUNNEL_ID"
+            printf '%s\n' 'On your client, sign in with the same Microsoft/GitHub identity that owns this tunnel, then run:' ''
+            printf ' `devtunnel connect %s`\n\n' "$DEV_TUNNEL_ID"
+            printf '%s\n' 'Use the local forwarded port shown by the client, for example:' ''
+            printf '%s\n' '`ssh -i YOUR_PRIVATE_KEY -p FORWARDED_PORT runner@127.0.0.1`' ''
+            printf '%s\n' 'The SSH service accepts public-key authentication only. This runner will shut down after the session window.'
           } >> "$GITHUB_STEP_SUMMARY"
           for minute in $(seq 1 300); do
             if ! kill -0 "$tunnel_pid" 2>/dev/null; then echo 'Dev Tunnel process stopped.'; break; fi
