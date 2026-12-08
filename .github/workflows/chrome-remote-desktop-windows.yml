@@ -27,16 +27,26 @@ jobs:
           Start-Process msiexec.exe -ArgumentList @('/i', $installer, '/qn', '/norestart') -Wait
           Remove-Item $installer -Force
 
-          # Set Hebrew first, with US English available as the second layout.
+          # Hebrew first, with US English available as the second keyboard layout.
           $languages = New-WinUserLanguageList 'he-IL'
           $languages.Add('en-US')
           Set-WinUserLanguageList $languages -Force
           Set-WinDefaultInputMethodOverride -InputTip '040D:0000040D'
 
-          # Keep the desktop language configuration in the runner's user profile.
+          # Set regional formatting and location to Israel.
           Set-Culture 'he-IL'
-          Set-WinUILanguageOverride -Language 'he-IL'
-          Set-WinHomeLocation -GeoId  israeliGeoId
+          Set-WinHomeLocation -GeoId 117
+
+          # Apply Hebrew display language only if its language pack is available.
+          try {
+            if (Get-Command Install-Language -ErrorAction SilentlyContinue) {
+              Install-Language he-IL -CopyToSettings -ErrorAction Stop
+              Set-WinUILanguageOverride -Language 'he-IL'
+            }
+          }
+          catch {
+            Write-Warning 'Hebrew display language pack could not be installed on this runner; keyboard and regional settings are still configured.'
+          }
 
           Write-Host 'Chrome Remote Desktop installed. Hebrew is the first keyboard layout; English (US) is also enabled.'
 
