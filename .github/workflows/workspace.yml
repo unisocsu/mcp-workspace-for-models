@@ -137,10 +137,12 @@ jobs:
         if: ${{ inputs.enable_ssh == 'true' }}
         env:
           DEV_TUNNEL_MANAGE_TOKEN: ${{ secrets.DEV_TUNNEL_MANAGE_TOKEN }}
+          DEV_TUNNEL_HOST_TOKEN: ${{ secrets.DEV_TUNNEL_HOST_TOKEN }}
           DEV_TUNNEL_ID: ${{ vars.DEV_TUNNEL_ID }}
         run: |
           set -euo pipefail
           test -n "$DEV_TUNNEL_MANAGE_TOKEN" || { echo "Missing DEV_TUNNEL_MANAGE_TOKEN secret"; exit 1; }
+          test -n "$DEV_TUNNEL_HOST_TOKEN" || { echo "Missing DEV_TUNNEL_HOST_TOKEN secret"; exit 1; }
           test -n "$DEV_TUNNEL_ID" || { echo "Missing DEV_TUNNEL_ID repository variable"; exit 1; }
 
           DEV_TUNNEL_BIN="$(command -v devtunnel || true)"
@@ -161,7 +163,7 @@ jobs:
             "$DEV_TUNNEL_BIN" port create "$DEV_TUNNEL_ID" -p 22 --protocol auto --access-token "$DEV_TUNNEL_MANAGE_TOKEN"
           fi
 
-          nohup "$DEV_TUNNEL_BIN" host "$DEV_TUNNEL_ID" --access-token "$DEV_TUNNEL_MANAGE_TOKEN" >/tmp/devtunnel-host.log 2>&1 &
+          nohup "$DEV_TUNNEL_BIN" host "$DEV_TUNNEL_ID" --access-token "$DEV_TUNNEL_HOST_TOKEN" >/tmp/devtunnel-host.log 2>&1 &
           tunnel_pid=$!
           ready=0
           for attempt in $(seq 1 45); do
