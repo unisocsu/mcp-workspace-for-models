@@ -120,7 +120,7 @@ async def _read_tunnel_output():
 
 
 async def ensure_tunnel():
-    global _tunnel_process, _tunnel_reader_task, _ssh_key_path, _tunnel_error
+    global _tunnel_process, _tunnel_reader_task, _tunnel_local_port, _ssh_key_path, _tunnel_error
     if not (DEV_TUNNEL_ID and DEV_TUNNEL_CONNECT_TOKEN and SSH_PRIVATE_KEY):
         raise RuntimeError(
             "Persistent SSH is not configured. Set DEV_TUNNEL_ID, "
