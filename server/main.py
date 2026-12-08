@@ -94,7 +94,7 @@ async def install_devtunnel_cli() -> str:
             content_type = response.headers.get("content-type", "unknown")
             final_url = str(response.url)
 
-        if not payload.startswith(b"\\x7fELF"):
+        if not payload.startswith(bytes.fromhex("7f454c46")):
             preview = payload[:96].decode("utf-8", errors="replace").replace("\\n", " ") 
             raise RuntimeError(
                 "Microsoft download was not a Linux ELF executable. "
