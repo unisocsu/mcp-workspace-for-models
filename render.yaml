@@ -3,7 +3,7 @@ services:
     name: mcp-workspace-for-models
     runtime: python
     plan: free
-    buildCommand: pip install -r server/requirements.txt && curl -sL https://aka.ms/DevTunnelCliInstall | bash
+    buildCommand: pip install -r server/requirements.txt && mkdir -p /opt/render/project/bin && curl -fL https://aka.ms/TunnelsCliDownload/linux-x64 -o /opt/render/project/bin/devtunnel && chmod 755 /opt/render/project/bin/devtunnel && /opt/render/project/bin/devtunnel --version
     startCommand: python -m server.main
     healthCheckPath: /health
     envVars:
