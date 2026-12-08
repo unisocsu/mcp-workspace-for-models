@@ -8,6 +8,7 @@ from urllib.parse import quote
 import httpx
 import uvicorn
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import JSONResponse
 
 REPOSITORY = "unisocsu/mcp-workspace-for-models"
@@ -147,7 +148,15 @@ async def job_result(task_id: str, password: str) -> dict:
     return {"task_id": task, "state": run.get("conclusion"), "result": result[:100000], "run_url": run.get("html_url")}
 
 
-app = mcp.streamable_http_app()
+# Render terminates TLS and forwards requests with this public Host header.
+# Keep DNS-rebinding protection enabled, but explicitly trust this service hostname.
+transport_security = TransportSecuritySettings(
+    allowed_hosts=[
+        "mcp-workspace-for-models.onrender.com",
+        "mcp-workspace-for-models.onrender.com:*",
+    ],
+)
+app = mcp.streamable_http_app(transport_security=transport_security)
 
 
 @app.route("/health", methods=["GET"])
