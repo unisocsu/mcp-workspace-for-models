@@ -83,12 +83,14 @@ def find_devtunnel_binary() -> str:
         home / "bin" / "devtunnel",
         home / ".local" / "bin" / "devtunnel",
         home / ".devtunnel" / "devtunnel",
+        home / ".devtunnels" / "bin" / "devtunnel",
+        Path("/usr/local/bin/devtunnel"),
         Path("/opt/render/project/bin/devtunnel"),
     ]
     for candidate in candidates:
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
-    for root in (home / "bin", home / ".local", Path("/opt/render")):
+    for root in (home / "bin", home / ".local", home / ".devtunnels", Path("/usr/local/bin"), Path("/opt/render")):
         if root.exists():
             try:
                 for candidate in root.rglob("devtunnel"):
