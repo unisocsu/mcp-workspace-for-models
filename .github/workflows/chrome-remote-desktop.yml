@@ -16,18 +16,27 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 345
     steps:
-      - name: Install Xfce and Chrome Remote Desktop
+      - name: Install Hebrew desktop, keyboard layouts and Chrome Remote Desktop
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xfce4 xfce4-session dbus-x11
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            xfce4 xfce4-session dbus-x11 locales language-pack-he language-pack-gnome-he x11-xkb-utils
+          sudo locale-gen he_IL.UTF-8
+          sudo update-locale LANG=he_IL.UTF-8 LANGUAGE=he_IL:he:en_US:en
           curl -fsSL https://dl.google.com/linux/direct/chrome-remote-desktop_current_amd64.deb -o /tmp/chrome-remote-desktop.deb
           sudo apt-get install -y /tmp/chrome-remote-desktop.deb
           mkdir -p "$HOME"
-          printf '%s\n' 'exec /usr/bin/xfce4-session' > "$HOME/.chrome-remote-desktop-session"
-          chmod 600 "$HOME/.chrome-remote-desktop-session"
-          echo "Xfce and Chrome Remote Desktop installed."
+          cat > "$HOME/.chrome-remote-desktop-session" <<'SESSION'
+          #!/bin/sh
+          export LANG=he_IL.UTF-8
+          export LANGUAGE=he_IL:he:en_US:en
+          setxkbmap -layout il,us -option grp:alt_shift_toggle
+          exec /usr/bin/xfce4-session
+          SESSION
+          chmod 700 "$HOME/.chrome-remote-desktop-session"
+          echo "Hebrew desktop and keyboard configured. Hebrew is the default; Alt+Shift switches to English."
 
       - name: Register Chrome Remote Desktop host
         shell: bash
