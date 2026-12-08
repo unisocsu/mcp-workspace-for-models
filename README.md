@@ -3,30 +3,34 @@
 A shared Linux workspace controlled by Gemini, ChatGPT, and Claude through a remote MCP server.
 
 ## Architecture
-- **Render** hosts a Streamable HTTP MCP server. The free web service may sleep when idle.
+- **Render** hosts a public Streamable HTTP MCP server.
 - **GitHub Actions** runs commands on an ephemeral Ubuntu runner.
 - **Microsoft Dev Tunnels** optionally publishes SSH privately; SSH is opt-in and requires user-created tunnel credentials.
+
+The MCP endpoint is public so clients can discover and list tools without OAuth. Every tool that executes work or reveals task information requires the execution password configured in Render.
 
 The runner checks out the `workspace` branch (falling back to `main` on first use), executes the requested task, and commits workspace changes to `workspace`.
 
 > **This repository is public.** Workspace commits and workflow metadata are public. Never store secrets, private keys, passwords, personal data, or sensitive command output here.
 
 ## MCP tools
-- `bash(command, task_id?, enable_ssh?)`
-- `browser_open(url, task_id?)`
-- `job_status(task_id)`
-- `job_result(task_id)`
+- `bash(command, password, task_id?, enable_ssh?)`
+- `browser_open(url, password, task_id?)`
+- `job_status(task_id, password)`
+- `job_result(task_id, password)`
 
-Bash is full code execution. Only connect trusted model accounts and protect the MCP bearer token.
+All four tools require the Render execution password. The MCP server does not require an HTTP Authorization header, so clients can connect without OAuth. The password is checked before dispatching work or returning task details.
+
+**Password handling:** keep the password in a private secret manager or another protected local configuration. Do not put it in this public repository, a public Skill, source code, or logs. A password included as a tool argument may appear in the model conversation or client logs; only use this design with a client/account you trust. Rate limiting and additional abuse protections should be added before treating this as a hardened public service.
+
+Bash is full code execution. Only connect trusted model accounts and use the execution password carefully.
 
 ## Deploy to Render
 Create a Web Service from this repository. Render can use `render.yaml`. Configure:
-- `MCP_AUTH_TOKEN`: a long random Bearer token.
+- `MCP_AUTH_TOKEN`: reuse the existing Render secret as the execution password. Do not change its value if it is already set.
 - `GITHUB_TOKEN`: a fine-grained token restricted to this repository, with **Actions: Read and write** permission. No Contents permission is needed for the Render token.
 
 MCP endpoint: `https://YOUR-SERVICE.onrender.com/mcp`. Health: `/health`.
-
-**Client authentication note:** this first version uses a static Bearer token. Gemini CLI supports custom HTTP headers. It also works with MCP clients that let you configure an Authorization header. ChatGPT's custom MCP connector flow and Claude's hosted remote connectors expect OAuth-based authentication; full one-click compatibility with those clients is a follow-up item, not yet implemented. Do not disable authentication to work around this.
 
 ## Configure Microsoft Dev Tunnels (optional SSH)
 On a trusted computer, install the Microsoft Dev Tunnels CLI and sign in with the Microsoft or GitHub account that will own the tunnel:
@@ -50,6 +54,5 @@ SSH keeps a GitHub runner occupied and consumes Actions minutes. The workflow li
 python -m pip install -r server/requirements.txt
 export MCP_AUTH_TOKEN='change-me'
 export GITHUB_TOKEN='your-fine-grained-token'
-export GITHUB_REPOSITORY='unisocsu/mcp-workspace-for-models'
 python -m server.main
 ```
