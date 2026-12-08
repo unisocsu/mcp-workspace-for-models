@@ -58,16 +58,29 @@ jobs:
 
       - name: Configure Hebrew keyboard and regional settings
         shell: powershell
+        timeout-minutes: 3
         run: |
           $ErrorActionPreference = 'Stop'
-          Write-Host 'Configuring Hebrew as the first keyboard layout and English (US) as the second...'
+
+          Write-Host '[1/5] Creating the Hebrew-first language list...'
           $languages = New-WinUserLanguageList 'he-IL'
+          Write-Host '[2/5] Adding English (US) as the second keyboard language...'
           $languages.Add('en-US')
+
+          Write-Host '[3/5] Applying the keyboard language list (this may take a little while)...'
           Set-WinUserLanguageList $languages -Force
+          Write-Host '[3/5] Keyboard language list applied.'
+
+          Write-Host '[4/5] Setting Hebrew as the default input method...'
           Set-WinDefaultInputMethodOverride -InputTip '040D:0000040D'
+          Write-Host '[4/5] Default input method set.'
+
+          Write-Host '[5/5] Applying Israeli regional settings...'
           Set-Culture 'he-IL'
           Set-WinHomeLocation -GeoId 117
-          Write-Host 'Keyboard and regional settings configured. Display-language pack installation was skipped to avoid a long download.'
+          Write-Host '[5/5] Regional settings applied.'
+
+          Write-Host 'Done. Hebrew keyboard is first; English (US) is also available. No display-language pack is downloaded.'
 
       - name: Upload MSI diagnostic log
         if: always()
