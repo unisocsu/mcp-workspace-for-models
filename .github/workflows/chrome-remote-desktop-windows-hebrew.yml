@@ -131,7 +131,11 @@ jobs:
             }
             Write-Host '[3/7] Hebrew Server language pack installation completed.'
 
-            Write-Host '[4/7] Setting Hebrew as the Windows display language...'
+            Write-Host '[4/7] Setting Hebrew as the system default Windows display language...'
+            & dism.exe /Online /Set-UILang:he-IL
+            if ($LASTEXITCODE -ne 0) {
+              throw "DISM could not set the system default UI language to he-IL (exit code $LASTEXITCODE)."
+            }
             Set-WinUILanguageOverride -Language 'he-IL'
 
             Write-Host '[5/7] Making Hebrew the first user language and keyboard...'
@@ -153,6 +157,12 @@ jobs:
             }
 
             Write-Host '[7/7] Verifying the installed language and regional preferences...'
+            Write-Host 'Current Windows UI language override (takes effect after sign-out/sign-in):'
+            Get-WinUILanguageOverride | Format-List
+            Write-Host 'Installed language packs:'
+            Get-InstalledLanguage | Format-Table Language, LanguagePacks -AutoSize
+            Write-Host 'DISM international settings:'
+            & dism.exe /Online /Get-Intl
             Get-WinUserLanguageList | Format-Table LanguageTag, InputMethodTips -AutoSize
             Get-WinSystemLocale | Format-List
             Get-Culture | Format-List
