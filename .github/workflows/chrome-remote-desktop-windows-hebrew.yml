@@ -69,7 +69,7 @@ jobs:
         id: hebrew-language-cache
         uses: actions/cache/restore@v4
         with:
-          path: \${{ runner.temp }}/hebrew-language-cache
+          path: ${{ runner.temp }}/hebrew-language-cache
           key: windows-server-2025-26100-x64-he-il-language-pack-v1
 
       - name: Install Hebrew display language and configure Windows for Israel
@@ -176,7 +176,7 @@ jobs:
         if: steps.hebrew-language-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: \${{ runner.temp }}/hebrew-language-cache
+          path: ${{ runner.temp }}/hebrew-language-cache
           key: windows-server-2025-26100-x64-he-il-language-pack-v1
 
       - name: Collect Windows language servicing diagnostics
