@@ -1,0 +1,226 @@
+name: Chrome Remote Desktop (Windows - Hebrew)
+run-name: CRD-Windows-Hebrew-${{ github.run_id }}
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chrome-remote-desktop-windows-hebrew-runner
+  cancel-in-progress: false
+
+jobs:
+  desktop:
+    runs-on: windows-2025
+    timeout-minutes: 345
+    steps:
+      - name: Download Chrome Remote Desktop installer
+        shell: powershell
+        timeout-minutes: 4
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:TEMP 'chromeremotedesktophost.msi'
+          $url = 'https://dl.google.com/edgedl/chrome-remote-desktop/chromeremotedesktophost.msi'
+
+          Write-Host 'Checking curl availability...'
+          $curl = Get-Command curl.exe -ErrorAction Stop
+          Write-Host 'Downloading Chrome Remote Desktop MSI with progress, retries, and a timeout...'
+          & $curl.Source --fail --location --show-error --progress-bar --retry 3 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 180 --output $installer $url
+          if ($LASTEXITCODE -ne 0) {
+            throw "curl.exe download failed with exit code $LASTEXITCODE."
+          }
+
+          if (!(Test-Path $installer) -or (Get-Item $installer).Length -lt 1MB) {
+            throw 'The downloaded MSI is missing or unexpectedly small.'
+          }
+          Write-Host "Download complete: $((Get-Item $installer).Length) bytes"
+
+      - name: Install Chrome Remote Desktop
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:TEMP 'chromeremotedesktophost.msi'
+          $msiLog = Join-Path $env:RUNNER_TEMP 'crd-msi-install.log'
+          if (!(Test-Path $installer)) { throw 'Installer file was not found.' }
+
+          Write-Host 'Starting quiet MSI installation. Windows Installer may show no visible progress.'
+          $arguments = "/i `"$installer`" /qn /norestart /L*v `"$msiLog`""
+          $process = Start-Process -FilePath 'msiexec.exe' -ArgumentList $arguments -PassThru
+          if (!$process.WaitForExit(180000)) {
+            Write-Error 'MSI installation exceeded 3 minutes; stopping the installer process for diagnosis.'
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+            if (Test-Path $msiLog) { Get-Content $msiLog -Tail 80 }
+            throw 'Chrome Remote Desktop MSI installation timed out.'
+          }
+
+          $process.Refresh()
+          Write-Host "MSI installer exit code: $($process.ExitCode)"
+          if ($process.ExitCode -notin @(0, 3010)) {
+            if (Test-Path $msiLog) { Get-Content $msiLog -Tail 100 }
+            throw "Chrome Remote Desktop MSI installation failed with exit code $($process.ExitCode)."
+          }
+
+          Remove-Item $installer -Force -ErrorAction SilentlyContinue
+          Write-Host 'Chrome Remote Desktop MSI installation completed.'
+
+      - name: Install Hebrew display language and configure Windows for Israel
+        shell: powershell
+        timeout-minutes: 20
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          Write-Host '[1/7] Checking Windows language installation support...'
+          if (-not (Get-Command Install-Language -ErrorAction SilentlyContinue)) {
+            Import-Module LanguagePackManagement -ErrorAction SilentlyContinue
+          }
+          if (-not (Get-Command Install-Language -ErrorAction SilentlyContinue)) {
+            throw 'Install-Language is unavailable on this Windows runner; cannot install the Hebrew display language pack.'
+          }
+
+          Write-Host '[2/7] Downloading and installing the full Hebrew display language pack...'
+          Install-Language -Language 'he-IL' -CopyToSettings
+          Write-Host '[2/7] Hebrew language pack installation completed.'
+
+          Write-Host '[3/7] Setting Hebrew as the Windows display language...'
+          Set-WinUILanguageOverride -Language 'he-IL'
+
+          Write-Host '[4/7] Making Hebrew the first user language and keyboard...'
+          $languages = New-WinUserLanguageList 'he-IL'
+          $languages.Add('en-US')
+          Set-WinUserLanguageList $languages -Force
+          Set-WinDefaultInputMethodOverride -InputTip '040D:0000040D'
+
+          Write-Host '[5/7] Applying Israeli regional and system locale settings...'
+          Set-Culture 'he-IL'
+          Set-WinSystemLocale -SystemLocale 'he-IL'
+          Set-WinHomeLocation -GeoId 117
+          Set-TimeZone -Id 'Israel Standard Time'
+
+          Write-Host '[6/7] Copying Hebrew regional settings to the welcome screen and new user accounts...'
+          $copyCommand = Get-Command Copy-UserInternationalSettingsToSystem -ErrorAction SilentlyContinue
+          if ($copyCommand) {
+            Copy-UserInternationalSettingsToSystem -WelcomeScreen $true -NewUser $true
+          } else {
+            Write-Warning 'Copy-UserInternationalSettingsToSystem is unavailable; current-user Hebrew settings are still configured.'
+          }
+
+          Write-Host '[7/7] Verifying the configured language and regional preferences...'
+          Get-WinUserLanguageList | Format-Table LanguageTag, InputMethodTips -AutoSize
+          Get-WinSystemLocale | Format-List
+          Get-Culture | Format-List
+          Get-TimeZone | Format-List Id, DisplayName
+
+          @(
+            '## Hebrew Windows desktop configured'
+            '- Windows display language: Hebrew (he-IL)'
+            '- Preferred user language and keyboard: Hebrew'
+            '- Additional keyboard language: English (US)'
+            '- Regional and system locale: Israel / Hebrew'
+            '- Time zone: Israel Standard Time'
+            '- Welcome screen and new-user settings copied when supported'
+            ''
+            'Note: Windows may require a sign-out or a new desktop session before every display-language change is visible.'
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Upload MSI diagnostic log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chrome-remote-desktop-windows-hebrew-msi-log
+          path: ${{ runner.temp }}/crd-msi-install.log
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Register Chrome Remote Desktop host
+        shell: powershell
+        env:
+          CRD_HOST_START_COMMAND: ${{ secrets.CRD_HOST_START_COMMAND }}
+          CRD_PIN: ${{ secrets.CRD_PIN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:CRD_HOST_START_COMMAND) -or
+              [string]::IsNullOrWhiteSpace($env:CRD_PIN)) {
+            @(
+              '## Action required'
+              'Add these repository Actions secrets:'
+              '- CRD_HOST_START_COMMAND: the complete Windows host-registration command copied from https://remotedesktop.google.com/headless'
+              '- CRD_PIN: a PIN you choose (at least 6 digits)'
+              ''
+              'Do not paste either value into workflow inputs or logs.'
+            ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            throw 'Chrome Remote Desktop registration secrets are missing.'
+          }
+
+          if ($env:CRD_PIN -notmatch '^\d{6,}$') {
+            throw 'CRD_PIN must contain at least 6 digits.'
+          }
+
+          Write-Output "::add-mask::$env:CRD_HOST_START_COMMAND"
+          Write-Output "::add-mask::$env:CRD_PIN"
+          Write-Host 'Starting Chrome Remote Desktop host registration...'
+          $registrationCommand = $env:CRD_HOST_START_COMMAND.Trim() + ' --pin="' + $env:CRD_PIN + '"'
+          try {
+            Invoke-Expression $registrationCommand | Out-Null
+          }
+          catch {
+            throw 'Chrome Remote Desktop host registration failed. Sensitive command output was suppressed.'
+          }
+          Write-Host 'Chrome Remote Desktop host registration completed.'
+
+      - name: Keep Windows desktop session alive and monitor it
+        shell: powershell
+        timeout-minutes: 335
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $diagnostics = Join-Path $env:RUNNER_TEMP 'crd-session-diagnostics.txt'
+          "CRD Hebrew session diagnostics started: $(Get-Date -Format o)" | Out-File $diagnostics -Encoding utf8
+
+          function Write-Snapshot {
+            "===== $(Get-Date -Format o) =====" | Tee-Object -FilePath $diagnostics -Append
+            try {
+              Get-CimInstance Win32_OperatingSystem |
+                Select-Object Caption, Version, LastBootUpTime,
+                  @{Name='FreePhysicalMemoryMB';Expression={[math]::Round($_.FreePhysicalMemory / 1024)}},
+                  @{Name='TotalVisibleMemoryMB';Expression={[math]::Round($_.TotalVisibleMemorySize / 1024)}} |
+                Format-List | Out-String | Tee-Object -FilePath $diagnostics -Append
+            } catch { "OS metrics unavailable: $_" | Tee-Object -FilePath $diagnostics -Append }
+
+            $services = Get-Service -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -match 'chrom|remote' -or $_.DisplayName -match 'Chrome Remote|Chromoting' }
+            if ($services) {
+              $services | Select-Object Name, DisplayName, Status, StartType |
+                Format-Table -AutoSize | Out-String | Tee-Object -FilePath $diagnostics -Append
+            } else {
+              'No Chrome Remote Desktop service found by service-name search.' |
+                Tee-Object -FilePath $diagnostics -Append
+            }
+
+            $processes = Get-Process -ErrorAction SilentlyContinue |
+              Where-Object { $_.ProcessName -match 'Runner|remoting|chrom' }
+            if ($processes) {
+              $processes | Select-Object ProcessName, Id, CPU, WorkingSet64 |
+                Format-Table -AutoSize | Out-String | Tee-Object -FilePath $diagnostics -Append
+            } else {
+              'No matching runner/CRD processes found in this snapshot.' |
+                Tee-Object -FilePath $diagnostics -Append
+            }
+          }
+
+          Write-Host 'Hebrew desktop is ready. Open https://remotedesktop.google.com/access and look for this runner.'
+          Write-Host 'Writing a health snapshot every minute for diagnosis.'
+          for ($minute = 1; $minute -le 330; $minute++) {
+            Write-Host "Desktop heartbeat $minute/330"
+            Write-Snapshot
+            Start-Sleep -Seconds 60
+          }
+
+      - name: Upload desktop session diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chrome-remote-desktop-windows-hebrew-session-diagnostics
+          path: ${{ runner.temp }}/crd-session-diagnostics.txt
+          if-no-files-found: ignore
+          retention-days: 3
