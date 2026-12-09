@@ -14,7 +14,7 @@ concurrency:
 jobs:
   desktop:
     runs-on: windows-2025
-    timeout-minutes: 345
+    timeout-minutes: 360
     steps:
       - name: Download Chrome Remote Desktop installer
         shell: powershell
@@ -67,69 +67,98 @@ jobs:
 
       - name: Install Hebrew display language and configure Windows for Israel
         shell: powershell
-        timeout-minutes: 20
+        timeout-minutes: 40
         run: |
           $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'Continue'
+          $transcript = Join-Path $env:RUNNER_TEMP 'hebrew-language-install-transcript.log'
+          Start-Transcript -Path $transcript -Force | Out-Null
+          try {
+            Write-Host '[1/7] Checking Windows Server version and language installation support...'
+            Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber | Format-List
+            if (-not (Get-Command Install-Language -ErrorAction SilentlyContinue)) {
+              Import-Module LanguagePackManagement -ErrorAction Stop
+            }
+            if (-not (Get-Command Install-Language -ErrorAction SilentlyContinue)) {
+              throw 'Install-Language is unavailable on this Windows runner.'
+            }
 
-          Write-Host '[1/7] Checking Windows language installation support...'
-          if (-not (Get-Command Install-Language -ErrorAction SilentlyContinue)) {
-            Import-Module LanguagePackManagement -ErrorAction SilentlyContinue
+            Write-Host '[2/7] Installing the Hebrew (Israel) display language from Microsoft servicing sources.'
+            Write-Host 'This operation can take several minutes. DISM and CBS logs will be uploaded even if it fails.'
+            Install-Language -Language 'he-IL' -CopyToSettings -Verbose
+            Write-Host '[2/7] Hebrew language installation completed.'
+
+            Write-Host '[3/7] Setting Hebrew as the Windows display language...'
+            Set-WinUILanguageOverride -Language 'he-IL'
+
+            Write-Host '[4/7] Making Hebrew the first user language and keyboard...'
+            $languages = New-WinUserLanguageList 'he-IL'
+            $languages.Add('en-US')
+            Set-WinUserLanguageList $languages -Force
+            Set-WinDefaultInputMethodOverride -InputTip '040D:0000040D'
+
+            Write-Host '[5/7] Applying Israeli regional and system locale settings...'
+            Set-Culture 'he-IL'
+            Set-WinSystemLocale -SystemLocale 'he-IL'
+            Set-WinHomeLocation -GeoId 117
+            Set-TimeZone -Id 'Israel Standard Time'
+
+            Write-Host '[6/7] Copying Hebrew regional settings to the welcome screen and new user accounts...'
+            $copyCommand = Get-Command Copy-UserInternationalSettingsToSystem -ErrorAction SilentlyContinue
+            if ($copyCommand) {
+              Copy-UserInternationalSettingsToSystem -WelcomeScreen $true -NewUser $true
+            } else {
+              Write-Warning 'Copy-UserInternationalSettingsToSystem is unavailable; current-user settings remain configured.'
+            }
+
+            Write-Host '[7/7] Verifying the configured language and regional preferences...'
+            Get-WinUserLanguageList | Format-Table LanguageTag, InputMethodTips -AutoSize
+            Get-WinSystemLocale | Format-List
+            Get-Culture | Format-List
+            Get-TimeZone | Format-List Id, DisplayName
+
+            @(
+              '## Hebrew Windows desktop configured'
+              '- Display language: Hebrew (he-IL), if supported by the runner image'
+              '- Preferred user language and keyboard: Hebrew'
+              '- Additional keyboard language: English (US)'
+              '- Regional and system locale: Israel / Hebrew'
+              '- Time zone: Israel Standard Time'
+              '- Welcome-screen settings copied when supported'
+              ''
+              'A sign-out or new desktop session may be required for all display-language changes to appear.'
+            ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }
-          if (-not (Get-Command Install-Language -ErrorAction SilentlyContinue)) {
-            throw 'Install-Language is unavailable on this Windows runner; cannot install the Hebrew display language pack.'
+          finally {
+            Stop-Transcript | Out-Null
           }
 
-          Write-Host '[2/7] Downloading and installing the full Hebrew display language pack...'
-          Install-Language -Language 'he-IL' -CopyToSettings
-          Write-Host '[2/7] Hebrew language pack installation completed.'
-
-          Write-Host '[3/7] Setting Hebrew as the Windows display language...'
-          Set-WinUILanguageOverride -Language 'he-IL'
-
-          Write-Host '[4/7] Making Hebrew the first user language and keyboard...'
-          $languages = New-WinUserLanguageList 'he-IL'
-          $languages.Add('en-US')
-          Set-WinUserLanguageList $languages -Force
-          Set-WinDefaultInputMethodOverride -InputTip '040D:0000040D'
-
-          Write-Host '[5/7] Applying Israeli regional and system locale settings...'
-          Set-Culture 'he-IL'
-          Set-WinSystemLocale -SystemLocale 'he-IL'
-          Set-WinHomeLocation -GeoId 117
-          Set-TimeZone -Id 'Israel Standard Time'
-
-          Write-Host '[6/7] Copying Hebrew regional settings to the welcome screen and new user accounts...'
-          $copyCommand = Get-Command Copy-UserInternationalSettingsToSystem -ErrorAction SilentlyContinue
-          if ($copyCommand) {
-            Copy-UserInternationalSettingsToSystem -WelcomeScreen $true -NewUser $true
-          } else {
-            Write-Warning 'Copy-UserInternationalSettingsToSystem is unavailable; current-user Hebrew settings are still configured.'
+      - name: Collect Windows language servicing diagnostics
+        if: always()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $destination = $env:RUNNER_TEMP
+          foreach ($source in @(
+            "$env:windir\Logs\DISM\dism.log",
+            "$env:windir\Logs\CBS\CBS.log"
+          )) {
+            if (Test-Path $source) {
+              $target = Join-Path $destination ([IO.Path]::GetFileName($source))
+              Copy-Item $source $target -Force
+              Write-Host "Collected $source"
+            }
           }
 
-          Write-Host '[7/7] Verifying the configured language and regional preferences...'
-          Get-WinUserLanguageList | Format-Table LanguageTag, InputMethodTips -AutoSize
-          Get-WinSystemLocale | Format-List
-          Get-Culture | Format-List
-          Get-TimeZone | Format-List Id, DisplayName
-
-          @(
-            '## Hebrew Windows desktop configured'
-            '- Windows display language: Hebrew (he-IL)'
-            '- Preferred user language and keyboard: Hebrew'
-            '- Additional keyboard language: English (US)'
-            '- Regional and system locale: Israel / Hebrew'
-            '- Time zone: Israel Standard Time'
-            '- Welcome screen and new-user settings copied when supported'
-            ''
-            'Note: Windows may require a sign-out or a new desktop session before every display-language change is visible.'
-          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-
-      - name: Upload MSI diagnostic log
+      - name: Upload language installation diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: chrome-remote-desktop-windows-hebrew-msi-log
-          path: ${{ runner.temp }}/crd-msi-install.log
+          name: chrome-remote-desktop-windows-hebrew-language-diagnostics
+          path: |
+            ${{ runner.temp }}/hebrew-language-install-transcript.log
+            ${{ runner.temp }}/dism.log
+            ${{ runner.temp }}/CBS.log
           if-no-files-found: ignore
           retention-days: 3
 
@@ -171,7 +200,7 @@ jobs:
 
       - name: Keep Windows desktop session alive and monitor it
         shell: powershell
-        timeout-minutes: 335
+        timeout-minutes: 300
         run: |
           $ErrorActionPreference = 'Continue'
           $diagnostics = Join-Path $env:RUNNER_TEMP 'crd-session-diagnostics.txt'
@@ -209,9 +238,9 @@ jobs:
           }
 
           Write-Host 'Hebrew desktop is ready. Open https://remotedesktop.google.com/access and look for this runner.'
-          Write-Host 'Writing a health snapshot every minute for diagnosis.'
-          for ($minute = 1; $minute -le 330; $minute++) {
-            Write-Host "Desktop heartbeat $minute/330"
+          Write-Host 'Writing a health snapshot every minute for diagnosis (up to 295 minutes).'
+          for ($minute = 1; $minute -le 295; $minute++) {
+            Write-Host "Desktop heartbeat $minute/295"
             Write-Snapshot
             Start-Sleep -Seconds 60
           }
