@@ -65,73 +65,119 @@ jobs:
           Remove-Item $installer -Force -ErrorAction SilentlyContinue
           Write-Host 'Chrome Remote Desktop MSI installation completed.'
 
+      - name: Restore cached Windows Server Hebrew language pack
+        id: hebrew-language-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: \${{ runner.temp }}/hebrew-language-cache
+          key: windows-server-2025-26100-x64-he-il-language-pack-v1
+
       - name: Install Hebrew display language and configure Windows for Israel
         shell: powershell
-        timeout-minutes: 40
+        timeout-minutes: 45
         run: |
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'Continue'
           $transcript = Join-Path $env:RUNNER_TEMP 'hebrew-language-install-transcript.log'
+          $cacheDir = Join-Path $env:RUNNER_TEMP 'hebrew-language-cache'
+          $cachedCab = Join-Path $cacheDir 'he-IL-server-language-pack.cab'
           Start-Transcript -Path $transcript -Force | Out-Null
+          $mountedImage = $null
           try {
-            Write-Host '[1/7] Checking Windows Server version and language installation support...'
-            Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber | Format-List
-            if (-not (Get-Command Install-Language -ErrorAction SilentlyContinue)) {
-              Import-Module LanguagePackManagement -ErrorAction Stop
+            Write-Host '[1/7] Checking Windows Server version and architecture...'
+            $os = Get-CimInstance Win32_OperatingSystem
+            $os | Select-Object Caption, Version, BuildNumber, OSArchitecture | Format-List
+            if ($os.Caption -notmatch 'Windows Server 2025' -or $os.BuildNumber -ne '26100') {
+              throw "This cached language pack is pinned to Windows Server 2025 build 26100; found $($os.Caption), build $($os.BuildNumber)."
             }
-            if (-not (Get-Command Install-Language -ErrorAction SilentlyContinue)) {
-              throw 'Install-Language is unavailable on this Windows runner.'
+            if (-not (Test-Path $cacheDir)) {
+              New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
             }
 
-            Write-Host '[2/7] Installing the Hebrew (Israel) display language from Microsoft servicing sources.'
-            Write-Host 'This operation can take several minutes. DISM and CBS logs will be uploaded even if it fails.'
-            Install-Language -Language 'he-IL' -CopyToSettings -Verbose
-            Write-Host '[2/7] Hebrew language installation completed.'
+            if (Test-Path $cachedCab) {
+              Write-Host '[2/7] Cache hit: using the previously cached Hebrew Server language CAB.'
+            } else {
+              Write-Host '[2/7] Cache miss: downloading the official Windows Server 2025 Languages and Optional Features ISO.'
+              $iso = Join-Path $env:RUNNER_TEMP 'WindowsServer2025-LanguagesAndOptionalFeatures.iso'
+              $url = 'https://go.microsoft.com/fwlink/?linkid=2273506'
+              $curl = Get-Command curl.exe -ErrorAction Stop
+              & $curl.Source --fail --location --show-error --retry 3 --retry-all-errors --retry-delay 10 --connect-timeout 30 --max-time 2700 --output $iso $url
+              if ($LASTEXITCODE -ne 0 -or !(Test-Path $iso) -or (Get-Item $iso).Length -lt 100MB) {
+                throw "Microsoft language ISO download failed or produced an invalid file (curl exit code $LASTEXITCODE)."
+              }
 
-            Write-Host '[3/7] Setting Hebrew as the Windows display language...'
+              Write-Host 'Mounting the Microsoft ISO and locating the Server-specific he-IL CAB...'
+              $mountedImage = Mount-DiskImage -ImagePath $iso -PassThru
+              $volume = Get-Volume -DiskImage $mountedImage | Where-Object DriveLetter | Select-Object -First 1
+              if (-not $volume) { throw 'Could not obtain a drive letter for the mounted language ISO.' }
+              $isoRoot = "$($volume.DriveLetter):\"
+              $matches = @(Get-ChildItem -Path $isoRoot -Recurse -File -Filter 'Microsoft-Windows-Server-Language-Pack_x64_he-il.cab' -ErrorAction Stop)
+              if ($matches.Count -ne 1) {
+                throw "Expected exactly one Server he-IL language CAB in Microsoft's ISO; found $($matches.Count). No Client language pack will be substituted."
+              }
+              Copy-Item -LiteralPath $matches[0].FullName -Destination $cachedCab -Force
+              if ((Get-Item $cachedCab).Length -lt 10MB) {
+                throw 'The extracted Hebrew Server language CAB is unexpectedly small.'
+              }
+              Write-Host "Extracted Server language pack: $((Get-Item $cachedCab).Length) bytes"
+            }
+
+            Write-Host '[3/7] Installing the cached Hebrew Server display language with DISM...'
+            $dismArgs = @('/Online', '/Add-Package', "/PackagePath:$cachedCab", '/NoRestart')
+            $dism = Start-Process -FilePath 'dism.exe' -ArgumentList $dismArgs -Wait -PassThru -NoNewWindow
+            Write-Host "DISM exit code: $($dism.ExitCode)"
+            if ($dism.ExitCode -notin @(0, 3010)) {
+              throw "DISM failed to install the Hebrew Server language pack (exit code $($dism.ExitCode))."
+            }
+            Write-Host '[3/7] Hebrew Server language pack installation completed.'
+
+            Write-Host '[4/7] Setting Hebrew as the Windows display language...'
             Set-WinUILanguageOverride -Language 'he-IL'
 
-            Write-Host '[4/7] Making Hebrew the first user language and keyboard...'
+            Write-Host '[5/7] Making Hebrew the first user language and keyboard...'
             $languages = New-WinUserLanguageList 'he-IL'
             $languages.Add('en-US')
             Set-WinUserLanguageList $languages -Force
             Set-WinDefaultInputMethodOverride -InputTip '040D:0000040D'
 
-            Write-Host '[5/7] Applying Israeli regional and system locale settings...'
+            Write-Host '[6/7] Applying Israeli regional and system locale settings...'
             Set-Culture 'he-IL'
             Set-WinSystemLocale -SystemLocale 'he-IL'
             Set-WinHomeLocation -GeoId 117
             Set-TimeZone -Id 'Israel Standard Time'
 
-            Write-Host '[6/7] Copying Hebrew regional settings to the welcome screen and new user accounts...'
-            $copyCommand = Get-Command Copy-UserInternationalSettingsToSystem -ErrorAction SilentlyContinue
-            if ($copyCommand) {
-              Copy-UserInternationalSettingsToSystem -WelcomeScreen $true -NewUser $true
-            } else {
-              Write-Warning 'Copy-UserInternationalSettingsToSystem is unavailable; current-user settings remain configured.'
-            }
-
-            Write-Host '[7/7] Verifying the configured language and regional preferences...'
+            Write-Host '[7/7] Verifying the installed language and regional preferences...'
             Get-WinUserLanguageList | Format-Table LanguageTag, InputMethodTips -AutoSize
             Get-WinSystemLocale | Format-List
             Get-Culture | Format-List
             Get-TimeZone | Format-List Id, DisplayName
+            Get-WindowsPackage -Online | Where-Object PackageName -match 'he-il' | Select-Object PackageName, PackageState | Format-Table -AutoSize
 
             @(
               '## Hebrew Windows desktop configured'
-              '- Display language: Hebrew (he-IL), if supported by the runner image'
+              '- Display language package: Windows Server 2025 he-IL CAB installed from Microsoft Languages and Optional Features ISO'
               '- Preferred user language and keyboard: Hebrew'
               '- Additional keyboard language: English (US)'
               '- Regional and system locale: Israel / Hebrew'
               '- Time zone: Israel Standard Time'
-              '- Welcome-screen settings copied when supported'
+              '- The language CAB is cached by GitHub Actions for subsequent runs'
               ''
               'A sign-out or new desktop session may be required for all display-language changes to appear.'
             ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }
           finally {
+            if ($mountedImage) {
+              Dismount-DiskImage -ImagePath $mountedImage.ImagePath -ErrorAction SilentlyContinue
+            }
             Stop-Transcript | Out-Null
           }
+
+      - name: Save Hebrew language pack to GitHub Actions cache
+        if: steps.hebrew-language-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: \${{ runner.temp }}/hebrew-language-cache
+          key: windows-server-2025-26100-x64-he-il-language-pack-v1
 
       - name: Collect Windows language servicing diagnostics
         if: always()
