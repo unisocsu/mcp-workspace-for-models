@@ -145,6 +145,12 @@ jobs:
             Set-WinSystemLocale -SystemLocale 'he-IL'
             Set-WinHomeLocation -GeoId 117
             Set-TimeZone -Id 'Israel Standard Time'
+            $copyCommand = Get-Command Copy-UserInternationalSettingsToSystem -ErrorAction SilentlyContinue
+            if ($copyCommand) {
+              Copy-UserInternationalSettingsToSystem -WelcomeScreen $true -NewUser $true
+            } else {
+              Write-Warning 'Copy-UserInternationalSettingsToSystem is unavailable; current-user settings remain configured.'
+            }
 
             Write-Host '[7/7] Verifying the installed language and regional preferences...'
             Get-WinUserLanguageList | Format-Table LanguageTag, InputMethodTips -AutoSize
