@@ -101,7 +101,11 @@ jobs:
           if (Get-Command Install-Language -ErrorAction SilentlyContinue) {
             Install-Language -Language 'he-IL' -CopyToSettings
           } else {
-            throw 'Install-Language is unavailable on this Windows runner; cannot ensure the Hebrew display language pack is installed.'
+            $capability = 'Language.Basic~~~he-IL~0.0.1.0'
+            & dism.exe /Online /Add-Capability /CapabilityName:$capability /NoRestart
+            if ($LASTEXITCODE -ne 0) {
+              throw 'Could not install the Hebrew language capability on this Windows runner.'
+            }
           }
           Set-WinUILanguageOverride -Language 'he-IL'
 
