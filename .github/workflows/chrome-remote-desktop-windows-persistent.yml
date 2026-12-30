@@ -79,20 +79,6 @@ jobs:
             $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
           }
 
-      - name: Restore encrypted browser profile and CRD identity
-        id: restore_state
-        shell: powershell
-        env:
-          WORKSPACE_STATE_KEY: ${{ secrets.WORKSPACE_STATE_KEY }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          ./scripts/workspace-state.ps1 -Mode Restore
-          $config = Join-Path $env:ProgramData 'Google\Chrome Remote Desktop\host.json'
-          if (Test-Path $config) {
-            & icacls.exe (Split-Path $config -Parent) /inheritance:e /grant 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' /T /C | Out-Null
-            if ($LASTEXITCODE -gt 1) { throw 'Could not set permissions on restored CRD configuration.' }
-          }
-
       - name: Install Hebrew Windows display language
         shell: powershell
         timeout-minutes: 20
@@ -108,6 +94,20 @@ jobs:
             }
           }
           Set-WinUILanguageOverride -Language 'he-IL'
+
+      - name: Restore encrypted browser profile and CRD identity
+        id: restore_state
+        shell: powershell
+        env:
+          WORKSPACE_STATE_KEY: ${{ secrets.WORKSPACE_STATE_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./scripts/workspace-state.ps1 -Mode Restore
+          $config = Join-Path $env:ProgramData 'Google\Chrome Remote Desktop\host.json'
+          if (Test-Path $config) {
+            & icacls.exe (Split-Path $config -Parent) /inheritance:e /grant 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' /T /C | Out-Null
+            if ($LASTEXITCODE -gt 1) { throw 'Could not set permissions on restored CRD configuration.' }
+          }
 
       - name: Configure Hebrew keyboard and regional settings
         shell: powershell
