@@ -35,8 +35,8 @@ function Join-Bytes([byte[][]]$Parts) {
 function Protect-Archive([string]$InputPath, [string]$OutputPath) {
   $salt = [byte[]]::new(16)
   $iv = [byte[]]::new(16)
-  [System.Security.Cryptography.RandomNumberGenerator]::Fill($salt)
-  [System.Security.Cryptography.RandomNumberGenerator]::Fill($iv)
+  $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+  try { $rng.GetBytes($salt); $rng.GetBytes($iv) } finally { $rng.Dispose() }
   $keys = Get-StateKey $password $salt
   $aes = [System.Security.Cryptography.Aes]::Create()
   try {
