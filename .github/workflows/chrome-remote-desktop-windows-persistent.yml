@@ -157,6 +157,7 @@ jobs:
           }
 
       - name: Save encrypted browser profile and CRD identity
+        id: save_state
         if: always() && !cancelled()
         shell: powershell
         env:
@@ -166,7 +167,7 @@ jobs:
           ./scripts/workspace-state.ps1 -Mode Save
 
       - name: Save encrypted workspace cache
-        if: always() && !cancelled()
+        if: steps.save_state.outcome == 'success' && !cancelled()
         uses: actions/cache/save@v4
         with:
           path: \${{ runner.temp }}/workspace-state.enc
