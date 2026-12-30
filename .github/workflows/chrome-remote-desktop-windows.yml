@@ -24,35 +24,51 @@ jobs:
           $dnsIPv4 = @('1.1.1.3', '1.0.0.3')
           $dnsIPv6 = @('2606:4700:4700::1113', '2606:4700:4700::1003')
 
+          # Use netsh rather than Set-DnsClientServerAddress: hosted Windows runners
+          # can expose an adapter before the DNS CIM instance is available.
           $adapters = Get-NetAdapter -ErrorAction Stop |
-            Where-Object { $_.Status -eq 'Up' -and $_.HardwareInterface }
+            Where-Object { $_.Status -eq 'Up' }
 
           if (!$adapters) {
-            throw 'No active physical network adapters were found.'
+            throw 'No active network adapters were found.'
           }
 
           foreach ($adapter in $adapters) {
-            Write-Host "Configuring Cloudflare Family DNS on $($adapter.Name) (ifIndex $($adapter.ifIndex))..."
-            $ipv6 = Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue |
-              Where-Object { $_.IPAddress -notlike 'fe80:*' }
-            $dnsServers = @($dnsIPv4)
-            if ($ipv6) {
-              $dnsServers += $dnsIPv6
+            $name = $adapter.Name
+            Write-Host "Configuring Cloudflare Family DNS on $name (ifIndex $($adapter.ifIndex))..."
+
+            & netsh.exe interface ipv4 set dnsservers "name=$name" static $dnsIPv4[0] primary
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to set IPv4 DNS on network adapter '$name' (netsh exit code $LASTEXITCODE)."
             }
-            Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ServerAddresses $dnsServers
+            & netsh.exe interface ipv4 add dnsservers "name=$name" $dnsIPv4[1] index=2
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to add secondary IPv4 DNS on network adapter '$name' (netsh exit code $LASTEXITCODE)."
+            }
+
+            $ipv6Binding = Get-NetAdapterBinding -Name $name -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue
+            if ($ipv6Binding -and $ipv6Binding.Enabled) {
+              & netsh.exe interface ipv6 set dnsservers "name=$name" static $dnsIPv6[0] primary
+              if ($LASTEXITCODE -ne 0) {
+                Write-Warning "Could not set IPv6 DNS on '$name'; IPv4 DNS remains configured."
+              } else {
+                & netsh.exe interface ipv6 add dnsservers "name=$name" $dnsIPv6[1] index=2
+                if ($LASTEXITCODE -ne 0) {
+                  Write-Warning "Could not add secondary IPv6 DNS on '$name'."
+                }
+              }
+            }
           }
 
           Clear-DnsClientCache
-          Write-Host 'Configured DNS servers:'
-          Get-DnsClientServerAddress |
-            Where-Object { $_.InterfaceIndex -in $adapters.ifIndex -and $_.AddressFamily -in @('IPv4', 'IPv6') } |
-            Select-Object InterfaceAlias, AddressFamily, ServerAddresses |
-            Format-Table -AutoSize
+          Write-Host 'Verifying IPv4 DNS configuration:'
+          $verification = foreach ($adapter in $adapters) {
+            & netsh.exe interface ipv4 show dnsservers "name=$($adapter.Name)"
+          }
+          $verification | ForEach-Object { Write-Host $_ }
 
-          $configured = Get-DnsClientServerAddress -AddressFamily IPv4 |
-            Where-Object { $_.InterfaceIndex -in $adapters.ifIndex } |
-            ForEach-Object { $_.ServerAddresses }
-          if (!($configured -contains '1.1.1.3') -or !($configured -contains '1.0.0.3')) {
+          $dnsOutput = ($verification | Out-String)
+          if (!$dnsOutput.Contains('1.1.1.3') -or !$dnsOutput.Contains('1.0.0.3')) {
             throw 'Cloudflare Family IPv4 DNS configuration could not be verified.'
           }
           Write-Host 'Cloudflare Family DNS configuration verified.'
