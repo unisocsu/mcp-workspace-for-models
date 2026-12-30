@@ -170,7 +170,7 @@ try {
   $uiOverride = Get-WinUILanguageOverride
   $inputOverride = Get-WinDefaultInputMethodOverride
   $languageSettings = [ordered]@{
-    UILanguageOverride = if ($uiOverride) { [string]$uiOverride.LanguageTag } else { $null }
+    UILanguageOverride = if ($uiOverride) { [string]$uiOverride.Name } else { $null }
     Culture = (Get-Culture).Name
     SystemLocale = (Get-WinSystemLocale).Name
     GeoId = (Get-WinHomeLocation).GeoId
