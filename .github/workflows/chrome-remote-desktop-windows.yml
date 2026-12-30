@@ -3,6 +3,11 @@ run-name: CRD-Windows-${{ github.run_id }}
 
 on:
   workflow_dispatch:
+    inputs:
+      crd_host_start_command:
+        description: 'Complete Windows host-registration command from remotedesktop.google.com/headless (do not include the PIN)'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -160,7 +165,7 @@ jobs:
       - name: Register Chrome Remote Desktop host
         shell: powershell
         env:
-          CRD_HOST_START_COMMAND: ${{ secrets.CRD_HOST_START_COMMAND }}
+          CRD_HOST_START_COMMAND: ${{ inputs.crd_host_start_command }}
           CRD_PIN: ${{ secrets.CRD_PIN }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -168,13 +173,12 @@ jobs:
               [string]::IsNullOrWhiteSpace($env:CRD_PIN)) {
             @(
               '## Action required'
-              'Add these repository Actions secrets:'
-              '- CRD_HOST_START_COMMAND: the complete Windows host-registration command copied from https://remotedesktop.google.com/headless'
+              'Add this repository Actions secret:'
               '- CRD_PIN: a PIN you choose (at least 6 digits)'
               ''
-              'Do not paste either value into workflow inputs or logs.'
+              'Provide CRD_HOST_START_COMMAND in the workflow dispatch form.'
             ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-            throw 'Chrome Remote Desktop registration secrets are missing.'
+            throw 'Chrome Remote Desktop registration command input or CRD_PIN secret is missing.'
           }
 
           if ($env:CRD_PIN -notmatch '^\d{6,}$') {
