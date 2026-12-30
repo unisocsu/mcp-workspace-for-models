@@ -103,7 +103,7 @@ function Unprotect-Archive([string]$InputPath, [string]$OutputPath) {
 if ($Mode -eq 'Restore') {
   if (!(Test-Path $archive)) {
     Write-Host 'No previous encrypted workspace state was found; this is the initial run.'
-    'crd_restored=false' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+    [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, "crd_restored=false`n", [System.Text.UTF8Encoding]::new($false))
     exit 0
   }
   if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
@@ -130,7 +130,7 @@ if ($Mode -eq 'Restore') {
       Copy-Item (Join-Path $crdSource 'host_unprivileged.json') $crdTarget -Force
     }
     Write-Host 'Restored the saved Chrome Remote Desktop host identity.'
-    'crd_restored=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+    [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, "crd_restored=true`n", [System.Text.UTF8Encoding]::new($false))
   }
   else {
     'crd_restored=false' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
