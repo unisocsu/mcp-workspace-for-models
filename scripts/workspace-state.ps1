@@ -103,6 +103,7 @@ function Unprotect-Archive([string]$InputPath, [string]$OutputPath) {
 if ($Mode -eq 'Restore') {
   if (!(Test-Path $archive)) {
     Write-Host 'No previous encrypted workspace state was found; this is the initial run.'
+    'crd_restored=false' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
     exit 0
   }
   if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
@@ -129,10 +130,10 @@ if ($Mode -eq 'Restore') {
       Copy-Item (Join-Path $crdSource 'host_unprivileged.json') $crdTarget -Force
     }
     Write-Host 'Restored the saved Chrome Remote Desktop host identity.'
-    'true' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+    'crd_restored=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
   }
   else {
-    'false' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+    'crd_restored=false' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
     Write-Host 'No saved CRD host identity was found; first-time registration will be needed.'
   }
 
