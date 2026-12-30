@@ -132,6 +132,11 @@ jobs:
           (Get-Service chromoting).WaitForStatus('Running', [TimeSpan]::FromSeconds(45))
           Write-Host 'Chrome Remote Desktop service is running.'
 
+      - name: Set up Python for desktop control
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Launch desktop save-and-exit control
         shell: powershell
         run: |
@@ -139,10 +144,11 @@ jobs:
           $request = Join-Path $env:RUNNER_TEMP 'workspace-save-request.flag'
           $status = Join-Path $env:RUNNER_TEMP 'workspace-save-status.txt'
           Remove-Item $request, $status -Force -ErrorAction SilentlyContinue
-          $ui = Join-Path $env:GITHUB_WORKSPACE 'scripts\workspace-control.ps1'
-          $args = '-NoProfile -ExecutionPolicy Bypass -STA -File "' + $ui + '"'
-          Start-Process powershell.exe -ArgumentList $args -WindowStyle Hidden
-          Write-Host 'Desktop save-and-exit control launched.'
+          $ui = Join-Path $env:GITHUB_WORKSPACE 'scripts\workspace-control.py'
+          $pythonw = Join-Path (Split-Path (Get-Command python.exe).Source) 'pythonw.exe'
+          if (!(Test-Path $pythonw)) { throw 'pythonw.exe was not found after setup-python.' }
+          Start-Process -FilePath $pythonw -ArgumentList @('"' + $ui + '"') -WorkingDirectory $env:GITHUB_WORKSPACE
+          Write-Host 'Python desktop save-and-exit control launched.'
 
       - name: Keep desktop alive
         shell: powershell
