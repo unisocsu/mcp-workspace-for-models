@@ -33,13 +33,13 @@ jobs:
 
           foreach ($adapter in $adapters) {
             Write-Host "Configuring Cloudflare Family DNS on $($adapter.Name) (ifIndex $($adapter.ifIndex))..."
-            Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ServerAddresses $dnsIPv4
-
             $ipv6 = Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue |
               Where-Object { $_.IPAddress -notlike 'fe80:*' }
+            $dnsServers = @($dnsIPv4)
             if ($ipv6) {
-              Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv6 -ServerAddresses $dnsIPv6
+              $dnsServers += $dnsIPv6
             }
+            Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ServerAddresses $dnsServers
           }
 
           Clear-DnsClientCache
