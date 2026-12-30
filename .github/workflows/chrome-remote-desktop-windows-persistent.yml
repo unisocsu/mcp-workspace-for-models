@@ -79,6 +79,22 @@ jobs:
             $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
           }
 
+      - name: Install Hebrew Windows display language
+        shell: powershell
+        timeout-minutes: 20
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Get-Command Install-Language -ErrorAction SilentlyContinue) {
+            Install-Language -Language 'he-IL' -CopyToSettings
+          } else {
+            $capability = 'Language.Basic~~~he-IL~0.0.1.0'
+            & dism.exe /Online /Add-Capability /CapabilityName:$capability /NoRestart
+            if ($LASTEXITCODE -ne 0) {
+              throw 'Could not install the Hebrew language capability on this Windows runner.'
+            }
+          }
+          Set-WinUILanguageOverride -Language 'he-IL'
+
       - name: Restore encrypted browser profile and CRD identity
         id: restore_state
         shell: powershell
@@ -95,13 +111,14 @@ jobs:
 
       - name: Configure Hebrew keyboard and regional settings
         shell: powershell
-        timeout-minutes: 3
+        timeout-minutes: 5
         run: |
           $ErrorActionPreference = 'Stop'
           $languages = New-WinUserLanguageList 'he-IL'
           $languages.Add('en-US')
           Set-WinUserLanguageList $languages -Force
           Set-WinDefaultInputMethodOverride -InputTip '040D:0000040D'
+          Set-WinUILanguageOverride -Language 'he-IL'
           Set-Culture 'he-IL'
           Set-WinHomeLocation -GeoId 117
 
@@ -132,6 +149,11 @@ jobs:
           (Get-Service chromoting).WaitForStatus('Running', [TimeSpan]::FromSeconds(45))
           Write-Host 'Chrome Remote Desktop service is running.'
 
+      - name: Set up Python for desktop control
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Launch desktop save-and-exit control
         shell: powershell
         run: |
@@ -139,10 +161,11 @@ jobs:
           $request = Join-Path $env:RUNNER_TEMP 'workspace-save-request.flag'
           $status = Join-Path $env:RUNNER_TEMP 'workspace-save-status.txt'
           Remove-Item $request, $status -Force -ErrorAction SilentlyContinue
-          $ui = Join-Path $env:GITHUB_WORKSPACE 'scripts\workspace-control.ps1'
-          $args = '-NoProfile -ExecutionPolicy Bypass -STA -File "' + $ui + '"'
-          Start-Process powershell.exe -ArgumentList $args -WindowStyle Hidden
-          Write-Host 'Desktop save-and-exit control launched.'
+          $ui = Join-Path $env:GITHUB_WORKSPACE 'scripts\workspace-control.py'
+          $pythonw = Join-Path (Split-Path (Get-Command python.exe).Source) 'pythonw.exe'
+          if (!(Test-Path $pythonw)) { throw 'pythonw.exe was not found after setup-python.' }
+          Start-Process -FilePath $pythonw -ArgumentList @('"' + $ui + '"') -WorkingDirectory $env:GITHUB_WORKSPACE
+          Write-Host 'Python desktop save-and-exit control launched.'
 
       - name: Keep desktop alive
         shell: powershell
