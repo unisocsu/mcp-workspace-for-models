@@ -12,10 +12,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: chrome-remote-desktop-windows-runner
-  cancel-in-progress: false
-
 jobs:
   desktop:
     runs-on: windows-2025
