@@ -93,15 +93,28 @@ jobs:
             if ($LASTEXITCODE -gt 1) { throw 'Could not set permissions on restored CRD configuration.' }
           }
 
+      - name: Install Hebrew Windows display language
+        shell: powershell
+        timeout-minutes: 20
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Get-Command Install-Language -ErrorAction SilentlyContinue) {
+            Install-Language -Language 'he-IL' -CopyToSettings
+          } else {
+            throw 'Install-Language is unavailable on this Windows runner; cannot ensure the Hebrew display language pack is installed.'
+          }
+          Set-WinUILanguageOverride -Language 'he-IL'
+
       - name: Configure Hebrew keyboard and regional settings
         shell: powershell
-        timeout-minutes: 3
+        timeout-minutes: 5
         run: |
           $ErrorActionPreference = 'Stop'
           $languages = New-WinUserLanguageList 'he-IL'
           $languages.Add('en-US')
           Set-WinUserLanguageList $languages -Force
           Set-WinDefaultInputMethodOverride -InputTip '040D:0000040D'
+          Set-WinUILanguageOverride -Language 'he-IL'
           Set-Culture 'he-IL'
           Set-WinHomeLocation -GeoId 117
 
