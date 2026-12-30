@@ -121,6 +121,26 @@ if ($Mode -eq 'Restore') {
     Write-Host 'Restored the Chrome user profile.'
   }
 
+  # Restore the user's Windows language and regional preferences.
+  $languageState = Join-Path $stage 'WindowsLanguage'
+  $languageListFile = Join-Path $languageState 'user-language-list.xml'
+  $settingsFile = Join-Path $languageState 'settings.json'
+  if ((Test-Path $languageListFile) -and (Test-Path $settingsFile)) {
+    $savedLanguages = Import-Clixml -LiteralPath $languageListFile
+    $savedSettings = Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json
+    if ($savedLanguages) { Set-WinUserLanguageList -LanguageList $savedLanguages -Force }
+    if ($savedSettings.UILanguageOverride) {
+      Set-WinUILanguageOverride -Language $savedSettings.UILanguageOverride
+    }
+    if ($savedSettings.Culture) { Set-Culture -CultureInfo $savedSettings.Culture }
+    if ($savedSettings.SystemLocale) { Set-WinSystemLocale -SystemLocale $savedSettings.SystemLocale }
+    if ($null -ne $savedSettings.GeoId) { Set-WinHomeLocation -GeoId ([int]$savedSettings.GeoId) }
+    if ($savedSettings.InputTip) {
+      Set-WinDefaultInputMethodOverride -InputTip $savedSettings.InputTip
+    }
+    Write-Host 'Restored saved Windows language, display, keyboard, and regional preferences.'
+  }
+
   $crdSource = Join-Path $stage 'CRD'
   if (Test-Path (Join-Path $crdSource 'host.json')) {
     $crdTarget = Join-Path $env:ProgramData 'Google\Chrome Remote Desktop'
@@ -140,6 +160,26 @@ if ($Mode -eq 'Restore') {
   Remove-Item $plainArchive -Force -ErrorAction SilentlyContinue
   Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
   exit 0
+}
+
+# Save Windows language and regional preferences alongside the browser profile.
+$languageTarget = Join-Path $stage 'WindowsLanguage'
+New-Item -ItemType Directory -Path $languageTarget -Force | Out-Null
+try {
+  Get-WinUserLanguageList | Export-Clixml -LiteralPath (Join-Path $languageTarget 'user-language-list.xml')
+  $uiOverride = Get-WinUILanguageOverride
+  $inputOverride = Get-WinDefaultInputMethodOverride
+  $languageSettings = [ordered]@{
+    UILanguageOverride = if ($uiOverride) { [string]$uiOverride.LanguageTag } else { $null }
+    Culture = (Get-Culture).Name
+    SystemLocale = (Get-WinSystemLocale).Name
+    GeoId = (Get-WinHomeLocation).GeoId
+    InputTip = if ($inputOverride) { [string]$inputOverride.InputMethodTip } else { $null }
+  }
+  $languageSettings | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $languageTarget 'settings.json') -Encoding UTF8
+  Write-Host 'Windows language and regional preferences staged for encrypted persistence.'
+} catch {
+  throw 'Could not capture Windows language and regional preferences.'
 }
 
 # Save current browser profile and CRD host identity into a temporary staging tree.
