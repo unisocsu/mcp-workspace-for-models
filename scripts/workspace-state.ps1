@@ -133,7 +133,7 @@ if ($Mode -eq 'Restore') {
     [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, "crd_restored=true`n", [System.Text.UTF8Encoding]::new($false))
   }
   else {
-    'crd_restored=false' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+    [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, "crd_restored=false`n", [System.Text.UTF8Encoding]::new($false))
     Write-Host 'No saved CRD host identity was found; first-time registration will be needed.'
   }
 
