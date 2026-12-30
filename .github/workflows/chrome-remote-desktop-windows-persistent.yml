@@ -1,0 +1,192 @@
+name: Chrome Remote Desktop (Windows - Persistent)
+run-name: CRD-Persistent-\${{ github.run_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      crd_host_start_command:
+        description: 'Only needed on the first run or if saved CRD identity is lost. Complete host-registration command without PIN.'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chrome-remote-desktop-windows-runner
+  cancel-in-progress: false
+
+jobs:
+  desktop:
+    runs-on: windows-2025
+    timeout-minutes: 345
+    steps:
+      - name: Check out workflow helpers
+        uses: actions/checkout@v4
+
+      - name: Restore encrypted workspace cache
+        uses: actions/cache/restore@v4
+        with:
+          path: \${{ runner.temp }}/workspace-state.enc
+          key: workspace-state-v1-\${{ github.run_id }}
+          restore-keys: |
+            workspace-state-v1-
+
+      - name: Configure Cloudflare Family DNS
+        shell: powershell
+        timeout-minutes: 2
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dns4 = @('1.1.1.3', '1.0.0.3')
+          $dns6 = @('2606:4700:4700::1113', '2606:4700:4700::1003')
+          $adapters = Get-NetAdapter -ErrorAction Stop | Where-Object Status -eq 'Up'
+          if (!$adapters) { throw 'No active network adapters were found.' }
+          foreach ($adapter in $adapters) {
+            $name = $adapter.Name
+            & netsh.exe interface ipv4 set dnsservers "name=$name" static $dns4[0] primary
+            if ($LASTEXITCODE -ne 0) { throw "Failed to set IPv4 DNS on '$name'." }
+            & netsh.exe interface ipv4 add dnsservers "name=$name" $dns4[1] index=2
+            if ($LASTEXITCODE -ne 0) { throw "Failed to add secondary IPv4 DNS on '$name'." }
+            $binding = Get-NetAdapterBinding -Name $name -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue
+            if ($binding -and $binding.Enabled) {
+              & netsh.exe interface ipv6 set dnsservers "name=$name" static $dns6[0] primary
+              if ($LASTEXITCODE -eq 0) { & netsh.exe interface ipv6 add dnsservers "name=$name" $dns6[1] index=2 }
+            }
+          }
+          Clear-DnsClientCache
+          $check = ($adapters | ForEach-Object { netsh.exe interface ipv4 show dnsservers "name=$($_.Name)" }) -join ' '
+          if (!$check.Contains('1.1.1.3') -or !$check.Contains('1.0.0.3')) { throw 'Cloudflare Family DNS verification failed.' }
+          Write-Host 'Cloudflare Family DNS configured.'
+
+      - name: Download and install Chrome Remote Desktop
+        shell: powershell
+        timeout-minutes: 7
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:TEMP 'chromeremotedesktophost.msi'
+          & curl.exe --fail --location --show-error --progress-bar --retry 3 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 180 --output $installer 'https://dl.google.com/edgedl/chrome-remote-desktop/chromeremotedesktophost.msi'
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path $installer) -or (Get-Item $installer).Length -lt 1MB) { throw 'CRD MSI download failed.' }
+          $log = Join-Path $env:RUNNER_TEMP 'crd-msi-install.log'
+          $args = '/i "' + $installer + '" /qn /norestart /L*v "' + $log + '"'
+          $p = Start-Process msiexec.exe -ArgumentList $args -PassThru
+          if (!$p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force; throw 'CRD installation timed out.' }
+          $p.Refresh()
+          if ($p.ExitCode -notin @(0,3010)) { throw "CRD installation failed with exit code $($p.ExitCode)." }
+          Remove-Item $installer -Force -ErrorAction SilentlyContinue
+
+      - name: Stop CRD service before restoring identity
+        shell: powershell
+        run: |
+          $service = Get-Service -Name chromoting -ErrorAction SilentlyContinue
+          if ($service -and $service.Status -ne 'Stopped') {
+            Stop-Service chromoting -Force
+            $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+          }
+
+      - name: Restore encrypted browser profile and CRD identity
+        id: restore_state
+        shell: powershell
+        env:
+          WORKSPACE_STATE_KEY: \${{ secrets.WORKSPACE_STATE_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./scripts/workspace-state.ps1 -Mode Restore
+          $config = Join-Path $env:ProgramData 'Google\Chrome Remote Desktop\host.json'
+          if (Test-Path $config) {
+            & icacls.exe (Split-Path $config -Parent) /inheritance:e /grant 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' /T /C | Out-Null
+            if ($LASTEXITCODE -gt 1) { throw 'Could not set permissions on restored CRD configuration.' }
+          }
+
+      - name: Configure Hebrew keyboard and regional settings
+        shell: powershell
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $languages = New-WinUserLanguageList 'he-IL'
+          $languages.Add('en-US')
+          Set-WinUserLanguageList $languages -Force
+          Set-WinDefaultInputMethodOverride -InputTip '040D:0000040D'
+          Set-Culture 'he-IL'
+          Set-WinHomeLocation -GeoId 117
+
+      - name: Register CRD host for the first time
+        if: steps.restore_state.outputs.crd_restored != 'true'
+        shell: powershell
+        env:
+          CRD_HOST_START_COMMAND: \${{ inputs.crd_host_start_command }}
+          CRD_PIN: \${{ secrets.CRD_PIN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:CRD_HOST_START_COMMAND) -or [string]::IsNullOrWhiteSpace($env:CRD_PIN)) {
+            throw 'No saved CRD identity exists. Supply the host registration command and configure CRD_PIN for the initial run.'
+          }
+          if ($env:CRD_PIN -notmatch '^\d{6,}$') { throw 'CRD_PIN must contain at least 6 digits.' }
+          Write-Output "::add-mask::$env:CRD_HOST_START_COMMAND"
+          Write-Output "::add-mask::$env:CRD_PIN"
+          $command = $env:CRD_HOST_START_COMMAND.Trim() + ' --pin="' + $env:CRD_PIN + '"'
+          try { Invoke-Expression $command | Out-Null }
+          catch { throw 'CRD registration failed. Sensitive command output was suppressed.' }
+
+      - name: Start or verify restored CRD host
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $service = Get-Service -Name chromoting -ErrorAction Stop
+          if ($service.Status -ne 'Running') { Start-Service chromoting }
+          (Get-Service chromoting).WaitForStatus('Running', [TimeSpan]::FromSeconds(45))
+          Write-Host 'Chrome Remote Desktop service is running.'
+
+      - name: Keep desktop alive
+        shell: powershell
+        timeout-minutes: 335
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $log = Join-Path $env:RUNNER_TEMP 'crd-session-diagnostics.txt'
+          "CRD session started: $(Get-Date -Format o)" | Out-File $log -Encoding utf8
+          Write-Host 'Desktop is ready. Open https://remotedesktop.google.com/access.'
+          for ($i = 1; $i -le 330; $i++) {
+            Write-Host "Desktop heartbeat $i/330"
+            try {
+              Get-Service chromoting | Select-Object Name, Status | Format-Table | Out-String | Tee-Object -FilePath $log -Append
+              Get-CimInstance Win32_OperatingSystem |
+                Select-Object Caption, Version,
+                  @{Name='FreeMemoryMB';Expression={[math]::Round($_.FreePhysicalMemory / 1024)}} |
+                Format-List | Out-String | Tee-Object -FilePath $log -Append
+            } catch { 'Snapshot unavailable.' | Tee-Object -FilePath $log -Append }
+            Start-Sleep -Seconds 60
+          }
+
+      - name: Save encrypted browser profile and CRD identity
+        id: save_state
+        if: always() && !cancelled()
+        shell: powershell
+        env:
+          WORKSPACE_STATE_KEY: \${{ secrets.WORKSPACE_STATE_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./scripts/workspace-state.ps1 -Mode Save
+
+      - name: Save encrypted workspace cache
+        if: steps.save_state.outcome == 'success' && !cancelled()
+        uses: actions/cache/save@v4
+        with:
+          path: \${{ runner.temp }}/workspace-state.enc
+          key: workspace-state-v1-\${{ github.run_id }}
+
+      - name: Upload MSI diagnostic log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crd-persistent-msi-log
+          path: \${{ runner.temp }}/crd-msi-install.log
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Upload desktop diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crd-persistent-session-diagnostics
+          path: \${{ runner.temp }}/crd-session-diagnostics.txt
+          if-no-files-found: ignore
+          retention-days: 3
