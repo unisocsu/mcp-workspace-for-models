@@ -16,6 +16,47 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 345
     steps:
+      - name: Configure Cloudflare Family DNS
+        shell: powershell
+        timeout-minutes: 2
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dnsIPv4 = @('1.1.1.3', '1.0.0.3')
+          $dnsIPv6 = @('2606:4700:4700::1113', '2606:4700:4700::1003')
+
+          $adapters = Get-NetAdapter -ErrorAction Stop |
+            Where-Object { $_.Status -eq 'Up' -and $_.HardwareInterface }
+
+          if (!$adapters) {
+            throw 'No active physical network adapters were found.'
+          }
+
+          foreach ($adapter in $adapters) {
+            Write-Host "Configuring Cloudflare Family DNS on $($adapter.Name) (ifIndex $($adapter.ifIndex))..."
+            Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ServerAddresses $dnsIPv4
+
+            $ipv6 = Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue |
+              Where-Object { $_.IPAddress -notlike 'fe80:*' }
+            if ($ipv6) {
+              Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv6 -ServerAddresses $dnsIPv6
+            }
+          }
+
+          Clear-DnsClientCache
+          Write-Host 'Configured DNS servers:'
+          Get-DnsClientServerAddress |
+            Where-Object { $_.InterfaceIndex -in $adapters.ifIndex -and $_.AddressFamily -in @('IPv4', 'IPv6') } |
+            Select-Object InterfaceAlias, AddressFamily, ServerAddresses |
+            Format-Table -AutoSize
+
+          $configured = Get-DnsClientServerAddress -AddressFamily IPv4 |
+            Where-Object { $_.InterfaceIndex -in $adapters.ifIndex } |
+            ForEach-Object { $_.ServerAddresses }
+          if (!($configured -contains '1.1.1.3') -or !($configured -contains '1.0.0.3')) {
+            throw 'Cloudflare Family IPv4 DNS configuration could not be verified.'
+          }
+          Write-Host 'Cloudflare Family DNS configuration verified.'
+
       - name: Download Chrome Remote Desktop installer
         shell: powershell
         timeout-minutes: 4
