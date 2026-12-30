@@ -1,5 +1,5 @@
 name: Chrome Remote Desktop (Windows - Persistent)
-run-name: CRD-Persistent-\${{ github.run_id }}
+run-name: CRD-Persistent-${{ github.run_id }}
 
 on:
   workflow_dispatch:
@@ -27,8 +27,8 @@ jobs:
       - name: Restore encrypted workspace cache
         uses: actions/cache/restore@v4
         with:
-          path: \${{ runner.temp }}/workspace-state.enc
-          key: workspace-state-v1-\${{ github.run_id }}
+          path: ${{ runner.temp }}/workspace-state.enc
+          key: workspace-state-v1-${{ github.run_id }}
           restore-keys: |
             workspace-state-v1-
 
@@ -87,7 +87,7 @@ jobs:
         id: restore_state
         shell: powershell
         env:
-          WORKSPACE_STATE_KEY: \${{ secrets.WORKSPACE_STATE_KEY }}
+          WORKSPACE_STATE_KEY: ${{ secrets.WORKSPACE_STATE_KEY }}
         run: |
           $ErrorActionPreference = 'Stop'
           ./scripts/workspace-state.ps1 -Mode Restore
@@ -113,8 +113,8 @@ jobs:
         if: steps.restore_state.outputs.crd_restored != 'true'
         shell: powershell
         env:
-          CRD_HOST_START_COMMAND: \${{ inputs.crd_host_start_command }}
-          CRD_PIN: \${{ secrets.CRD_PIN }}
+          CRD_HOST_START_COMMAND: ${{ inputs.crd_host_start_command }}
+          CRD_PIN: ${{ secrets.CRD_PIN }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ([string]::IsNullOrWhiteSpace($env:CRD_HOST_START_COMMAND) -or [string]::IsNullOrWhiteSpace($env:CRD_PIN)) {
@@ -136,24 +136,43 @@ jobs:
           (Get-Service chromoting).WaitForStatus('Running', [TimeSpan]::FromSeconds(45))
           Write-Host 'Chrome Remote Desktop service is running.'
 
+      - name: Launch desktop save-and-exit control
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $request = Join-Path $env:RUNNER_TEMP 'workspace-save-request.flag'
+          $status = Join-Path $env:RUNNER_TEMP 'workspace-save-status.txt'
+          Remove-Item $request, $status -Force -ErrorAction SilentlyContinue
+          $ui = Join-Path $env:GITHUB_WORKSPACE 'scripts\workspace-control.ps1'
+          $args = '-NoProfile -ExecutionPolicy Bypass -STA -File "' + $ui + '"'
+          Start-Process powershell.exe -ArgumentList $args -WindowStyle Hidden
+          Write-Host 'Desktop save-and-exit control launched.'
+
       - name: Keep desktop alive
         shell: powershell
         timeout-minutes: 335
         run: |
           $ErrorActionPreference = 'Continue'
           $log = Join-Path $env:RUNNER_TEMP 'crd-session-diagnostics.txt'
+          $request = Join-Path $env:RUNNER_TEMP 'workspace-save-request.flag'
           "CRD session started: $(Get-Date -Format o)" | Out-File $log -Encoding utf8
           Write-Host 'Desktop is ready. Open https://remotedesktop.google.com/access.'
-          for ($i = 1; $i -le 330; $i++) {
-            Write-Host "Desktop heartbeat $i/330"
-            try {
-              Get-Service chromoting | Select-Object Name, Status | Format-Table | Out-String | Tee-Object -FilePath $log -Append
-              Get-CimInstance Win32_OperatingSystem |
-                Select-Object Caption, Version,
-                  @{Name='FreeMemoryMB';Expression={[math]::Round($_.FreePhysicalMemory / 1024)}} |
-                Format-List | Out-String | Tee-Object -FilePath $log -Append
-            } catch { 'Snapshot unavailable.' | Tee-Object -FilePath $log -Append }
-            Start-Sleep -Seconds 60
+          for ($i = 1; $i -le 1980; $i++) {
+            if (Test-Path $request) {
+              Write-Host 'Manual save-and-exit requested from desktop control.'
+              break
+            }
+            if (($i % 6) -eq 1) {
+              Write-Host "Desktop heartbeat $([math]::Ceiling($i / 6))/330"
+              try {
+                Get-Service chromoting | Select-Object Name, Status | Format-Table | Out-String | Tee-Object -FilePath $log -Append
+                Get-CimInstance Win32_OperatingSystem |
+                  Select-Object Caption, Version,
+                    @{Name='FreeMemoryMB';Expression={[math]::Round($_.FreePhysicalMemory / 1024)}} |
+                  Format-List | Out-String | Tee-Object -FilePath $log -Append
+              } catch { 'Snapshot unavailable.' | Tee-Object -FilePath $log -Append }
+            }
+            Start-Sleep -Seconds 10
           }
 
       - name: Save encrypted browser profile and CRD identity
@@ -161,24 +180,40 @@ jobs:
         if: always() && !cancelled()
         shell: powershell
         env:
-          WORKSPACE_STATE_KEY: \${{ secrets.WORKSPACE_STATE_KEY }}
+          WORKSPACE_STATE_KEY: ${{ secrets.WORKSPACE_STATE_KEY }}
         run: |
           $ErrorActionPreference = 'Stop'
           ./scripts/workspace-state.ps1 -Mode Save
 
       - name: Save encrypted workspace cache
+        id: cache_save
         if: steps.save_state.outcome == 'success' && !cancelled()
         uses: actions/cache/save@v4
         with:
-          path: \${{ runner.temp }}/workspace-state.enc
-          key: workspace-state-v1-\${{ github.run_id }}
+          path: ${{ runner.temp }}/workspace-state.enc
+          key: workspace-state-v1-${{ github.run_id }}
+
+      - name: Report save result to desktop control
+        if: always()
+        shell: powershell
+        run: |
+          $status = Join-Path $env:RUNNER_TEMP 'workspace-save-status.txt'
+          if ('${{ steps.save_state.outcome }}' -ne 'success') {
+            $message = 'FAILED: state encryption did not complete. Keep this run open and inspect the Actions log.'
+          } elseif ('${{ steps.cache_save.outcome }}' -ne 'success') {
+            $message = 'PARTIAL: encrypted state was created, but GitHub cache save did not complete.'
+          } else {
+            $message = 'SAVED: encrypted profile and CRD state were stored in GitHub Actions cache. You can close this window.'
+          }
+          Set-Content -LiteralPath $status -Value $message -Encoding UTF8
+          Write-Host $message
 
       - name: Upload MSI diagnostic log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: crd-persistent-msi-log
-          path: \${{ runner.temp }}/crd-msi-install.log
+          path: ${{ runner.temp }}/crd-msi-install.log
           if-no-files-found: ignore
           retention-days: 3
 
@@ -187,6 +222,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: crd-persistent-session-diagnostics
-          path: \${{ runner.temp }}/crd-session-diagnostics.txt
+          path: ${{ runner.temp }}/crd-session-diagnostics.txt
           if-no-files-found: ignore
           retention-days: 3
