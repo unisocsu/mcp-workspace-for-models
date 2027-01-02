@@ -83,7 +83,7 @@ jobs:
         id: restore_state
         shell: powershell
         env:
-          WORKSPACE_STATE_KEY: ${{ secrets.WORKSPACE_STATE_KEY }}
+          CACHE_KEY: ${{ secrets.CACHE_KEY }}
         run: |
           $ErrorActionPreference = 'Stop'
           ./scripts/workspace-state.ps1 -Mode Restore
@@ -173,10 +173,10 @@ jobs:
 
       - name: Save encrypted browser profile and CRD identity
         id: save_state
-        if: always() && !cancelled()
+        if: always() && !cancelled() && steps.restore_state.outcome == 'success'
         shell: powershell
         env:
-          WORKSPACE_STATE_KEY: ${{ secrets.WORKSPACE_STATE_KEY }}
+          CACHE_KEY: ${{ secrets.CACHE_KEY }}
         run: |
           $ErrorActionPreference = 'Stop'
           ./scripts/workspace-state.ps1 -Mode Save
