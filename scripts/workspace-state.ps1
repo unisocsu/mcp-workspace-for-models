@@ -8,11 +8,11 @@ $ErrorActionPreference = 'Stop'
 $archive = Join-Path $env:RUNNER_TEMP 'workspace-state.enc'
 $plainArchive = Join-Path $env:RUNNER_TEMP 'workspace-state.tar.gz'
 $stage = Join-Path $env:RUNNER_TEMP 'workspace-state'
-$password = $env:WORKSPACE_STATE_KEY
+$password = $env:CACHE_KEY
 
 function Get-StateKey([string]$Secret, [byte[]]$Salt) {
   if ([string]::IsNullOrWhiteSpace($Secret)) {
-    throw 'WORKSPACE_STATE_KEY repository secret is missing.'
+    throw 'CACHE_KEY repository secret is missing.'
   }
   $kdf = [System.Security.Cryptography.Rfc2898DeriveBytes]::new(
     $Secret, $Salt, 600000, [System.Security.Cryptography.HashAlgorithmName]::SHA256
@@ -71,7 +71,8 @@ function Unprotect-Archive([string]$InputPath, [string]$OutputPath) {
   $salt = $bytes[4..19]
   $iv = $bytes[20..35]
   $tag = $bytes[36..67]
-  $cipher = $bytes[68..($bytes.Length - 1)]
+  $cipher = [byte[]]::new($bytes.Length - 68)
+  [System.Buffer]::BlockCopy($bytes, 68, $cipher, 0, $cipher.Length)
   $keys = Get-StateKey $password $salt
   try {
     $magic = [System.Text.Encoding]::ASCII.GetBytes('WSP1')
@@ -81,7 +82,7 @@ function Unprotect-Archive([string]$InputPath, [string]$OutputPath) {
 
     $difference = 0
     for ($i = 0; $i -lt $expected.Length; $i++) { $difference = $difference -bor ($expected[$i] -bxor $tag[$i]) }
-    if ($difference -ne 0) { throw 'Workspace archive authentication failed; check WORKSPACE_STATE_KEY.' }
+    if ($difference -ne 0) { throw 'Workspace archive authentication failed; check CACHE_KEY.' }
 
     $aes = [System.Security.Cryptography.Aes]::Create()
     try {
